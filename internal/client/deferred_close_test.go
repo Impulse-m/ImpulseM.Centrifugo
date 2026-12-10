@@ -134,6 +134,13 @@ func connectDeferCloseWithToken(t *testing.T, node *centrifuge.Node, token strin
 	return client, transport
 }
 
+// sendDeferCloseRPC sends the RPC command of the tests from its own goroutine, as the reader goroutine of a transport
+// does. With the default sequential handling the call runs inline, so sending it from the test goroutine would block the
+// test until the call ends.
+func sendDeferCloseRPC(client *centrifuge.Client) {
+	go sendRateLimitCommand(client, &protocol.Command{Id: 2, Rpc: &protocol.RPCRequest{Method: deferCloseMethod}})
+}
+
 // requireDeferCloseEntered waits until a call reaches the proxy stub.
 func requireDeferCloseEntered(t *testing.T, rpcProxy *deferCloseProxy) {
 	t.Helper()
@@ -173,7 +180,7 @@ func TestDeferredCloseRepliesBeforeDisconnect(t *testing.T) {
 	queue := runDeferCloseQueue(t)
 	client, transport := connectDeferCloseClient(t, node)
 
-	sendRateLimitCommand(client, &protocol.Command{Id: 2, Rpc: &protocol.RPCRequest{Method: deferCloseMethod}})
+	sendDeferCloseRPC(client)
 	requireDeferCloseEntered(t, rpcProxy)
 
 	applyDeferCloseRevoke(t, node, store, queue, client.ID())
@@ -196,7 +203,7 @@ func TestDeferredCloseErrorReplyAfterProxyTimeout(t *testing.T) {
 	client, transport := connectDeferCloseClient(t, node)
 
 	started := time.Now()
-	sendRateLimitCommand(client, &protocol.Command{Id: 2, Rpc: &protocol.RPCRequest{Method: deferCloseMethod}})
+	sendDeferCloseRPC(client)
 	requireDeferCloseEntered(t, rpcProxy)
 
 	// The stub never answers, so the error reply comes only when the proxy timeout expires.
@@ -217,7 +224,7 @@ func TestDeferredCloseLeavesOtherConnectionsToTheQueue(t *testing.T) {
 	named, namedTransport := connectDeferCloseClient(t, node)
 	_, otherTransport := connectDeferCloseClient(t, node)
 
-	sendRateLimitCommand(named, &protocol.Command{Id: 2, Rpc: &protocol.RPCRequest{Method: deferCloseMethod}})
+	sendDeferCloseRPC(named)
 	requireDeferCloseEntered(t, rpcProxy)
 
 	applyDeferCloseRevoke(t, node, store, queue, named.ID())
@@ -246,7 +253,7 @@ func TestDeferredCloseExpiryClosesAtOnce(t *testing.T) {
 	})
 	client, transport := connectDeferCloseWithToken(t, node, token)
 
-	sendRateLimitCommand(client, &protocol.Command{Id: 2, Rpc: &protocol.RPCRequest{Method: deferCloseMethod}})
+	sendDeferCloseRPC(client)
 	requireDeferCloseEntered(t, rpcProxy)
 	applyDeferCloseRevoke(t, node, store, queue, client.ID())
 

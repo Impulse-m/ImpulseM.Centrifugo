@@ -75,6 +75,9 @@ func newDeferCloseHandler(t *testing.T, rpcProxy proxy.RPCProxy) (*Handler, *acc
 	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
 
 	cfg := config.DefaultConfig()
+	cfg.Proxies = configtypes.NamedProxies{
+		{Name: "backend", Proxy: configtypes.Proxy{Endpoint: "http://backend:9999", Timeout: configtypes.Duration(time.Second)}},
+	}
 	cfg.RPC.Namespaces = configtypes.RPCNamespaces{
 		{Name: "ns", RpcOptions: configtypes.RpcOptions{ProxyEnabled: true, ProxyName: "backend"}},
 	}

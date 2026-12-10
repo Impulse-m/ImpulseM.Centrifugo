@@ -64,13 +64,6 @@ func (t *replyTransport) state() (bool, int) {
 	return t.closed, t.repliesAtClose
 }
 
-// replyCount returns the number of replies written so far.
-func (t *replyTransport) replyCount() int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.replies
-}
-
 func TestValidateDisconnectDeferClient(t *testing.T) {
 	tests := []struct {
 		name    string

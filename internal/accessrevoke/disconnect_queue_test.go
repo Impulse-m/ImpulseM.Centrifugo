@@ -19,7 +19,8 @@ var testRetryKey = retryKey{user: "test-user"}
 // fakeConnection models a Core client for the queue: BeginDisconnect marks it closing and records the disconnect once,
 // and Closing reports the mark. It stays in the session index, so it models a close which has not completed.
 // DeferDisconnect models a deferred close as Core does: Closing reports it, BeginDisconnect refuses it, and the close
-// starts when no RPC of the connection is in flight, which rpcStarted and rpcFinished count.
+// starts when no RPC of the connection is in flight: inflight is the number of RPCs a test starts with, and rpcFinished
+// ends one.
 type fakeConnection struct {
 	id          string
 	closing     atomic.Bool
@@ -75,13 +76,6 @@ func (c *fakeConnection) Closing() bool {
 // markClosing stands for a connection which closes by itself, not through the queue.
 func (c *fakeConnection) markClosing() {
 	c.closing.Store(true)
-}
-
-// rpcStarted counts an RPC of the connection in flight, which holds a deferred close.
-func (c *fakeConnection) rpcStarted() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.inflight++
 }
 
 // rpcFinished ends an RPC of the connection. The last one starts a deferred close with the pending disconnect.

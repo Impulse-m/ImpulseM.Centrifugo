@@ -45,3 +45,18 @@ func TestConsumingAccessRevokeRateLimitRetries(t *testing.T) {
 	require.Equal(t, accessrevoke.Allowed, sessionVerdict(store, "session", 500))
 	require.Len(t, *events, 1)
 }
+
+func TestConsumingAccessRevokeDeferClient(t *testing.T) {
+	api, store, events := newAccessRevokeExecutor(t, config.DefaultConfig(), 100)
+	dispatcher := NewDispatcher(NewConsumingHandler(api.node, api, ConsumingHandlerConfig{}))
+
+	err := dispatcher.DispatchCommand(context.Background(), "revoke_token", []byte(`{"user":"user","uid":"session","revoked_at":1000,"defer_client":"client-1","disconnect":{"code":4001,"reason":"session revoked"}}`))
+	require.NoError(t, err)
+	require.Equal(t, accessrevoke.Revoked, sessionVerdict(store, "session", 500))
+
+	require.Len(t, *events, 1)
+	notification, err := accessrevoke.DecodeNotification((*events)[0].Data)
+	require.NoError(t, err)
+	require.Equal(t, "client-1", notification.DeferClient)
+	require.Equal(t, &accessrevoke.Disconnect{Code: 4001, Reason: "session revoked"}, notification.Disconnect)
+}

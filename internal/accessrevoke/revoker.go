@@ -62,7 +62,7 @@ func (r *Revoker) BlockUser(userID string, expireAt int64) error {
 	}
 	r.disconnectMatching(userID, func(_ centrifuge.TokenIdentity) Reason {
 		return ReasonBlocked
-	}, DisconnectUserBlocked)
+	}, DisconnectUserBlocked, "")
 	return nil
 }
 
@@ -85,13 +85,26 @@ func (r *Revoker) RevokeSession(
 	expireAt int64,
 	disconnect *Disconnect,
 ) error {
+	return r.revokeSession(userID, sessionID, revokedAt, expireAt, disconnect, "")
+}
+
+// revokeSession is RevokeSession with the client ID of a connection which closes after its RPC calls in flight. Only the
+// connection with that ID is deferred, see deferNamedClient. An empty deferClient defers nothing.
+func (r *Revoker) revokeSession(
+	userID string,
+	sessionID string,
+	revokedAt int64,
+	expireAt int64,
+	disconnect *Disconnect,
+	deferClient string,
+) error {
 	err := r.store.RevokeSession(sessionID, revokedAt, expireAt, disconnect)
 	if err != nil {
 		return err
 	}
 	sessionKey, _ := Key(sessionID)
 	closeConn := closeWith(r.store.sessionDisconnect(sessionKey), centrifuge.DisconnectExpired)
-	r.disconnectSessionConnections(sessionKey, closeConn, false)
+	r.disconnectSessionConnections(sessionKey, closeConn, deferClient, false)
 	if userID == "" {
 		return nil
 	}
@@ -100,13 +113,26 @@ func (r *Revoker) RevokeSession(
 			return ReasonSession
 		}
 		return ""
-	}, closeConn)
+	}, closeConn, deferClient)
 	return nil
 }
 
 // InvalidateUser invalidates tokens of the user and disconnects local connections whose tokens are
 // rejected by the stored user entry, with centrifuge.DisconnectExpired.
 func (r *Revoker) InvalidateUser(userID string, minGeneration uint64, issuedBefore int64, revokedAt int64, expireAt int64) error {
+	return r.invalidateUser(userID, minGeneration, issuedBefore, revokedAt, expireAt, "")
+}
+
+// invalidateUser is InvalidateUser with the client ID of a connection which closes after its RPC calls in flight, see
+// revokeSession.
+func (r *Revoker) invalidateUser(
+	userID string,
+	minGeneration uint64,
+	issuedBefore int64,
+	revokedAt int64,
+	expireAt int64,
+	deferClient string,
+) error {
 	err := r.store.InvalidateUser(userID, minGeneration, issuedBefore, revokedAt, expireAt)
 	if err != nil {
 		return err
@@ -118,7 +144,7 @@ func (r *Revoker) InvalidateUser(userID string, minGeneration uint64, issuedBefo
 	}
 	r.disconnectMatching(userID, func(identity centrifuge.TokenIdentity) Reason {
 		return userTokensReason(identity, entry)
-	}, centrifuge.DisconnectExpired)
+	}, centrifuge.DisconnectExpired, deferClient)
 	return nil
 }
 
@@ -139,20 +165,22 @@ func (r *Revoker) Apply(notification Notification) error {
 	case KindUnblockUser:
 		return r.UnblockUser(notification.User)
 	case KindRevokeToken:
-		return r.RevokeSession(
+		return r.revokeSession(
 			notification.User,
 			notification.Session,
 			notification.RevokedAt,
 			notification.ExpireAt,
 			notification.Disconnect,
+			notification.DeferClient,
 		)
 	case KindInvalidateUserTokens:
-		return r.InvalidateUser(
+		return r.invalidateUser(
 			notification.User,
 			notification.Generation,
 			notification.IssuedBefore,
 			notification.RevokedAt,
 			notification.ExpireAt,
+			notification.DeferClient,
 		)
 	default:
 		return fmt.Errorf("%w: %q", ErrUnknownKind, notification.Kind)
@@ -160,11 +188,13 @@ func (r *Revoker) Apply(notification Notification) error {
 }
 
 // disconnectMatching enqueues disconnect of every local connection of the user for which reasonOf
-// returns a non-empty reason. A dropped disconnect is kept under the user for a retry.
+// returns a non-empty reason. A dropped disconnect is kept under the user for a retry. The connection with
+// the ID deferClient is deferred instead of queued.
 func (r *Revoker) disconnectMatching(
 	userID string,
 	reasonOf func(identity centrifuge.TokenIdentity) Reason,
 	disconnect centrifuge.Disconnect,
+	deferClient string,
 ) {
 	key := retryKey{user: userID}
 	for _, client := range r.hub.UserConnections(userID) {
@@ -173,18 +203,30 @@ func (r *Revoker) disconnectMatching(
 		if reason == "" {
 			continue
 		}
+		if deferNamedClient(client, deferClient, disconnect) {
+			continue
+		}
 		r.queue.enqueueKeyed(key, client, disconnect, reason)
 	}
 }
 
 // disconnectSessionConnections enqueues disconnect of the indexed connections of session. Such connections
 // may have no user, so disconnectMatching does not find them all. A dropped disconnect is kept under the
-// session for a retry. A retry pass sets retrying, so its drops are not counted again, see requeueRetry.
-func (r *Revoker) disconnectSessionConnections(session [16]byte, disconnect centrifuge.Disconnect, retrying bool) {
+// session for a retry. A retry pass sets retrying, so its drops are not counted again, see requeueRetry. The
+// connection with the ID deferClient is deferred instead of queued, on the first pass only.
+func (r *Revoker) disconnectSessionConnections(
+	session [16]byte,
+	disconnect centrifuge.Disconnect,
+	deferClient string,
+	retrying bool,
+) {
 	key := retryKey{session: session}
 	for _, conn := range r.store.SessionConnections().Connections(session) {
 		if retrying {
 			r.queue.requeueRetry(key, conn, disconnect, ReasonSession)
+			continue
+		}
+		if deferNamedClient(conn, deferClient, disconnect) {
 			continue
 		}
 		r.queue.enqueueKeyed(key, conn, disconnect, ReasonSession)
@@ -209,7 +251,7 @@ func (r *Revoker) retry(key retryKey) {
 		return
 	}
 	closeConn := closeWith(r.store.sessionDisconnect(key.session), centrifuge.DisconnectExpired)
-	r.disconnectSessionConnections(key.session, closeConn, true)
+	r.disconnectSessionConnections(key.session, closeConn, "", true)
 }
 
 // retryConnection disconnects a local connection which the store still rejects, and keeps a dropped disconnect under key.

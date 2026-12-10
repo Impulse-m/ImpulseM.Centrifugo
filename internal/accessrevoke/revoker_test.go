@@ -41,7 +41,8 @@ func newRevokeTestNode(t testing.TB) *centrifuge.Node {
 	return node
 }
 
-func connectTestClient(t testing.TB, node *centrifuge.Node, token string) {
+// connectTestClient connects a client with token and returns it.
+func connectTestClient(t testing.TB, node *centrifuge.Node, token string) *centrifuge.Client {
 	t.Helper()
 	transport := tools.NewTestTransport()
 	client, closeFn, err := centrifuge.NewClient(context.Background(), node, transport)
@@ -55,6 +56,7 @@ func connectTestClient(t testing.TB, node *centrifuge.Node, token string) {
 	data, err := protocol.NewJSONCommandEncoder().Encode(command)
 	require.NoError(t, err)
 	require.True(t, centrifuge.HandleReadFrame(client, bytes.NewReader(data), 1<<20))
+	return client
 }
 
 func newTestRevoker(t *testing.T, node *centrifuge.Node, store *Store) *Revoker {

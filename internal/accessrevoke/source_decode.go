@@ -40,12 +40,13 @@ func decodeOperation(method string, body []byte) (Operation, error) {
 			return Operation{}, err
 		}
 		return Operation{
-			Kind:       KindRevokeToken,
-			User:       req.User,
-			Session:    req.Uid,
-			RevokedAt:  req.RevokedAt,
-			ExpireAt:   req.ExpireAt,
-			Disconnect: FromAPIDisconnect(req.Disconnect),
+			Kind:        KindRevokeToken,
+			User:        req.User,
+			Session:     req.Uid,
+			RevokedAt:   req.RevokedAt,
+			ExpireAt:    req.ExpireAt,
+			Disconnect:  FromAPIDisconnect(req.Disconnect),
+			DeferClient: req.DeferClient,
 		}, nil
 	case KindInvalidateUserTokens:
 		req, err := decoder.DecodeInvalidateUserTokens(body)
@@ -60,6 +61,7 @@ func decodeOperation(method string, body []byte) (Operation, error) {
 			IssuedBefore: req.IssuedBefore,
 			RevokedAt:    req.RevokedAt,
 			ExpireAt:     req.ExpireAt,
+			DeferClient:  req.DeferClient,
 		}, nil
 	default:
 		return Operation{}, ErrUnknownMethod

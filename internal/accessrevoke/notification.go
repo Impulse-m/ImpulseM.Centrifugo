@@ -32,6 +32,9 @@ type Notification struct {
 	// Disconnect is the close of a revoke_token which has one. Nil otherwise. A node which does not know the field
 	// ignores it and closes with the default close.
 	Disconnect *Disconnect `json:"disconnect,omitempty"`
+	// DeferClient is the client ID of a connection which closes after its RPC calls in flight. Empty when not set. A node
+	// which does not know the field ignores it and closes that connection at once with the default close.
+	DeferClient string `json:"defer_client,omitempty"`
 }
 
 // EncodeNotification encodes Notification into the payload of NotifyOp.

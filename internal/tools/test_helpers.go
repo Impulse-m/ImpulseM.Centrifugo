@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -8,10 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"time"
 
 	"github.com/centrifugal/centrifugo/v6/internal/proxyproto"
 
 	"github.com/centrifugal/centrifuge"
+	"github.com/centrifugal/protocol"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/test/bufconn"
 )
@@ -106,6 +109,140 @@ func (t *TestTransport) Close(disconnect centrifuge.Disconnect) error {
 	t.closed = true
 	close(t.closeCh)
 	return nil
+}
+
+// ReplyCountingTransport is a test transport which counts the replies written to the connection, and the replies written
+// before the close. A reply is a frame of the connect or of an RPC; the close is the disconnect.
+type ReplyCountingTransport struct {
+	*TestTransport
+	mu             sync.Mutex
+	replies        int
+	closed         bool
+	repliesAtClose int
+}
+
+// NewReplyCountingTransport - builder for ReplyCountingTransport
+func NewReplyCountingTransport() *ReplyCountingTransport {
+	return &ReplyCountingTransport{TestTransport: NewTestTransport()}
+}
+
+// Write counts the replies which the message carries.
+func (t *ReplyCountingTransport) Write(message []byte) error {
+	return t.WriteMany(message)
+}
+
+// WriteMany counts the replies which the messages carry.
+func (t *ReplyCountingTransport) WriteMany(messages ...[]byte) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, message := range messages {
+		decoder := protocol.NewJSONReplyDecoder(message)
+		for {
+			_, err := decoder.Decode()
+			if err != nil {
+				break
+			}
+			t.replies++
+		}
+	}
+	return nil
+}
+
+// Close - records the replies written before the close, then closes the transport.
+func (t *ReplyCountingTransport) Close(disconnect centrifuge.Disconnect) error {
+	t.mu.Lock()
+	t.closed = true
+	t.repliesAtClose = t.replies
+	t.mu.Unlock()
+	return t.TestTransport.Close(disconnect)
+}
+
+// State returns whether the transport is closed and the number of replies written before its close.
+func (t *ReplyCountingTransport) State() (bool, int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.closed, t.repliesAtClose
+}
+
+// HeldRPC holds the RPC calls of the clients of a node. Each call sends on Entered when it starts, then blocks until
+// ReleaseCalls is called.
+type HeldRPC struct {
+	Entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+// ReleaseCalls lets the held calls finish. It is safe to call more than once.
+func (h *HeldRPC) ReleaseCalls() {
+	h.once.Do(func() {
+		close(h.release)
+	})
+}
+
+// HoldRPCs makes every client of node hold its RPC calls until ReleaseCalls is called. A test releases them before its
+// node shuts down, for example with t.Cleanup(held.ReleaseCalls) registered after the node. onDisconnect, when not nil,
+// is called with each client and the disconnect it closes with.
+func HoldRPCs(node *centrifuge.Node, onDisconnect func(client *centrifuge.Client, disconnect centrifuge.Disconnect)) *HeldRPC {
+	held := &HeldRPC{
+		Entered: make(chan struct{}, 16),
+		release: make(chan struct{}),
+	}
+	node.OnConnect(func(client *centrifuge.Client) {
+		client.OnRPC(func(_ centrifuge.RPCEvent, cb centrifuge.RPCCallback) {
+			held.Entered <- struct{}{}
+			<-held.release
+			cb(centrifuge.RPCReply{Data: []byte(`{}`)}, nil)
+		})
+		client.OnDisconnect(func(event centrifuge.DisconnectEvent) {
+			if onDisconnect != nil {
+				onDisconnect(client, event.Disconnect)
+			}
+		})
+	})
+	return held
+}
+
+// ConnectHeldClient connects a client of node with token over transport, then starts an RPC call which the held RPCs hold.
+// It returns once the call has reached the handler, so the client has an RPC in flight, with the func which closes it. On
+// error the client is closed already.
+func ConnectHeldClient(
+	node *centrifuge.Node,
+	transport centrifuge.Transport,
+	held *HeldRPC,
+	token string,
+) (*centrifuge.Client, centrifuge.ClientCloseFunc, error) {
+	client, closeFn, err := centrifuge.NewClient(context.Background(), node, transport)
+	if err != nil {
+		return nil, nil, err
+	}
+	connect, err := protocol.NewJSONCommandEncoder().Encode(&protocol.Command{
+		Id:      1,
+		Connect: &protocol.ConnectRequest{Token: token},
+	})
+	if err != nil {
+		_ = closeFn()
+		return nil, nil, err
+	}
+	if !centrifuge.HandleReadFrame(client, bytes.NewReader(connect), 1<<20) {
+		_ = closeFn()
+		return nil, nil, errors.New("the connect command was not handled")
+	}
+	rpc, err := protocol.NewJSONCommandEncoder().Encode(&protocol.Command{
+		Id:  2,
+		Rpc: &protocol.RPCRequest{Method: "held"},
+	})
+	if err != nil {
+		_ = closeFn()
+		return nil, nil, err
+	}
+	go centrifuge.HandleReadFrame(client, bytes.NewReader(rpc), 1<<20)
+	select {
+	case <-held.Entered:
+	case <-time.After(5 * time.Second):
+		_ = closeFn()
+		return nil, nil, errors.New("the RPC call did not reach the handler")
+	}
+	return client, closeFn, nil
 }
 
 // NodeWithMemoryEngineNoHandlers - builder for centrifuge node with memory engine

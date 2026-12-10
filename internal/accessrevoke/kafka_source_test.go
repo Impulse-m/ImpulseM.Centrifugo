@@ -134,6 +134,35 @@ func TestKafkaSourceUnblockUserRecord(t *testing.T) {
 	require.Equal(t, Allowed, userVerdict(store, "user-1"))
 }
 
+// TestKafkaSourceRevokeTokenDeferClientReachesRevoker applies a revoke_token record which names a connection with an RPC in
+// flight. The defer client reaches the revoker through applyOperation, so the named connection is deferred, not closed.
+func TestKafkaSourceRevokeTokenDeferClientReachesRevoker(t *testing.T) {
+	node, recorder, held := newHeldRPCNode(t)
+	clock := &fakeClock{now: time.Now()}
+	cfg := sourceTestConfig()
+	cfgContainer, err := config.NewContainer(cfg)
+	require.NoError(t, err)
+	store := NewStore(time.Minute)
+	store.nowUnix = func() int64 {
+		return clock.Now().Unix()
+	}
+	revoker := newTestRevoker(t, node, store)
+	source := newKafkaSource(cfg.AccessRevoke.Source, cfgContainer, revoker, clock.Now)
+	client := connectHeldClient(t, node, held, "user-1|"+testUUID+"|0|100")
+
+	recordTime := clock.now.Add(-time.Minute)
+	body := `{"uid":"` + testUUID + `","user":"user-1","revoked_at":` + strconv.FormatInt(recordTime.Unix(), 10) +
+		`,"defer_client":"` + client.ID() + `","disconnect":{"code":4001,"reason":"session revoked"}}`
+	source.handleRecord(testRecord("revoke_token", body, recordTime))
+
+	require.True(t, client.Closing(), "the defer client did not reach the revoker")
+	_, closed := recorder.closeOf(client.ID())
+	require.False(t, closed, "the named connection closed while its RPC was in flight")
+
+	held.ReleaseCalls()
+	require.Equal(t, testDeferDisconnect, recorder.waitClose(t, client.ID()))
+}
+
 func TestKafkaSourceSkipRules(t *testing.T) {
 	clock := &fakeClock{now: time.Now()}
 	recordTime := clock.now.Add(-time.Minute)

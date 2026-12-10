@@ -20,12 +20,17 @@ func newCloseRecorder(node *centrifuge.Node) *closeRecorder {
 	recorder := &closeRecorder{closes: make(map[string]centrifuge.Disconnect)}
 	node.OnConnect(func(client *centrifuge.Client) {
 		client.OnDisconnect(func(event centrifuge.DisconnectEvent) {
-			recorder.mu.Lock()
-			defer recorder.mu.Unlock()
-			recorder.closes[client.ID()] = event.Disconnect
+			recorder.record(client, event.Disconnect)
 		})
 	})
 	return recorder
+}
+
+// record stores the close of client. It is the disconnect handler of the clients of a held RPC node.
+func (r *closeRecorder) record(client *centrifuge.Client, disconnect centrifuge.Disconnect) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closes[client.ID()] = disconnect
 }
 
 // closeOf returns the recorded close of the client with clientID.

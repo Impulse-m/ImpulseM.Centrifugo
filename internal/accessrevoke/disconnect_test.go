@@ -192,3 +192,11 @@ func TestSanitizeRevokeTokenBody(t *testing.T) {
 		})
 	}
 }
+
+func TestSanitizeRevokeTokenBodyKeepsDeferClient(t *testing.T) {
+	body := []byte(`{"uid":"` + testUUID + `","defer_client":"client-1","disconnect":{"code":100}}`)
+
+	sanitized := SanitizeRevokeTokenBody(body)
+	require.Contains(t, string(sanitized), `"defer_client":"client-1"`)
+	require.NotContains(t, string(sanitized), "disconnect")
+}

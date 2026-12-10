@@ -31,3 +31,19 @@ func TestAPIHandlerAccessRevoke(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
 	require.Equal(t, accessrevoke.Blocked, userVerdict(store, "user"))
 }
+
+func TestAPIHandlerRevokeTokenDeferClient(t *testing.T) {
+	apiExecutor, store, events := newAccessRevokeExecutor(t, config.DefaultConfig(), 100)
+	handler := NewHandler(apiExecutor.node, apiExecutor, Config{})
+
+	request, _ := http.NewRequest(http.MethodPost, "/revoke_token", strings.NewReader(`{"user":"user","uid":"session","revoked_at":1000,"defer_client":"client-1"}`))
+	recorder := httptest.NewRecorder()
+	handler.Routes()["/revoke_token"](recorder, request)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Equal(t, accessrevoke.Revoked, sessionVerdict(store, "session", 500))
+
+	require.Len(t, *events, 1)
+	notification, err := accessrevoke.DecodeNotification((*events)[0].Data)
+	require.NoError(t, err)
+	require.Equal(t, "client-1", notification.DeferClient)
+}

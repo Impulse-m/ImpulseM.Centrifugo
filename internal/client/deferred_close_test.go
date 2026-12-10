@@ -71,7 +71,17 @@ func (p *deferCloseProxy) IncludeMeta() bool {
 // newDeferCloseHandler returns a handler with a real Core node whose RPC namespace "ns" is proxied by rpcProxy.
 func newDeferCloseHandler(t *testing.T, rpcProxy proxy.RPCProxy) (*Handler, *accessrevoke.Store, *centrifuge.Node) {
 	t.Helper()
-	node := tools.NodeWithMemoryEngineNoHandlers()
+	return newDeferCloseHandlerOnNode(t, rpcProxy, tools.NodeWithMemoryEngineNoHandlers())
+}
+
+// newDeferCloseHandlerOnNode returns a handler on node, as newDeferCloseHandler does. The node is shut down when the
+// test ends.
+func newDeferCloseHandlerOnNode(
+	t *testing.T,
+	rpcProxy proxy.RPCProxy,
+	node *centrifuge.Node,
+) (*Handler, *accessrevoke.Store, *centrifuge.Node) {
+	t.Helper()
 	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
 
 	cfg := config.DefaultConfig()
@@ -242,7 +252,12 @@ func TestDeferredCloseLeavesOtherConnectionsToTheQueue(t *testing.T) {
 // reply of the call is lost, as it is without a deferral.
 func TestDeferredCloseExpiryClosesAtOnce(t *testing.T) {
 	rpcProxy := newDeferCloseProxy(time.Minute)
-	_, store, node := newDeferCloseHandler(t, rpcProxy)
+	// Without a refresh proxy the refresh is client-side, so the expiry close waits for the expired close delay, which
+	// Core sets to 25 seconds when it is zero.
+	expiryNode, err := centrifuge.New(centrifuge.Config{ClientExpiredCloseDelay: 100 * time.Millisecond})
+	require.NoError(t, err)
+	require.NoError(t, expiryNode.Run())
+	_, store, node := newDeferCloseHandlerOnNode(t, rpcProxy, expiryNode)
 	queue := runDeferCloseQueue(t)
 	now := time.Now().Unix()
 	token := getConnTokenWithClaims(t, map[string]any{

@@ -93,6 +93,10 @@ An optional replayable Kafka log from which each node receives access revocation
 
 Server API methods `block_user`, `unblock_user`, `revoke_token` and `invalidate_user_tokens`, with an in-memory store on every node, live disconnects and cluster propagation. Tracking issue [#10](https://github.com/Impulse-m/ImpulseM.Centrifugo/issues/10). [Details](docs/user-blocking-and-revocation.md#user-blocking-and-token-revocation).
 
+### Deferred close of one connection
+
+A revocation or a disconnect can name the connection that made the call. That connection closes after its RPC replies are written, so the client does not lose the reply of an action that succeeded. Tracking issue [#36](https://github.com/Impulse-m/ImpulseM.Centrifugo/issues/36). [Details](docs/deferred-close.md#deferred-close-of-one-connection).
+
 ### RPC method registry
 
 Clients call existing gRPC methods of backend services through RPC, by method name, and the request and response bytes pass through unchanged. It is off unless `rpc.registry.enabled` is set. The config, error mapping, metrics and planned work are in [internal/rpcregistry/README.md](internal/rpcregistry/README.md).

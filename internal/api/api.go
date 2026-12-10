@@ -601,6 +601,11 @@ func (h *Executor) Disconnect(_ context.Context, cmd *DisconnectRequest) *Discon
 
 	resp := &DisconnectResponse{}
 
+	resp.Error = validateDisconnectDeferClient(cmd)
+	if resp.Error != nil {
+		return resp
+	}
+
 	user := cmd.User
 
 	disconnect := centrifuge.DisconnectForceNoReconnect
@@ -616,7 +621,8 @@ func (h *Executor) Disconnect(_ context.Context, cmd *DisconnectRequest) *Discon
 		centrifuge.WithCustomDisconnect(disconnect),
 		centrifuge.WithDisconnectClient(cmd.Client),
 		centrifuge.WithDisconnectSession(cmd.Session),
-		centrifuge.WithDisconnectClientWhitelist(cmd.Whitelist))
+		centrifuge.WithDisconnectClientWhitelist(cmd.Whitelist),
+		centrifuge.WithDisconnectDeferClient(cmd.DeferClient))
 	if err != nil {
 		log.Error().Err(err).Str("user", user).Msg("error disconnecting user")
 		resp.Error = toAPIErr(err)

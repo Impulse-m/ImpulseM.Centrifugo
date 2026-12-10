@@ -20,6 +20,9 @@ type Operation struct {
 	ExpireAt     int64
 	// Disconnect is the close of a revoke_token. Other kinds ignore it.
 	Disconnect *Disconnect
+	// DeferClient is the client ID of a connection which closes after its RPC calls in flight. Revoke_token and
+	// invalidate_user_tokens use it, other kinds ignore it.
+	DeferClient string
 }
 
 // ValidationError is returned by Resolve when an Operation can't be turned into a Notification.
@@ -67,12 +70,13 @@ func Resolve(operation Operation, now time.Time, defaultTTL time.Duration) (Noti
 			return Notification{}, &ValidationError{Message: err.Error()}
 		}
 		return Notification{
-			Kind:       KindRevokeToken,
-			User:       operation.User,
-			Session:    operation.Session,
-			RevokedAt:  resolveRevokedAt(operation.RevokedAt, now),
-			ExpireAt:   resolveExpireAt(operation.ExpireAt, now, defaultTTL),
-			Disconnect: presentDisconnect(operation.Disconnect),
+			Kind:        KindRevokeToken,
+			User:        operation.User,
+			Session:     operation.Session,
+			RevokedAt:   resolveRevokedAt(operation.RevokedAt, now),
+			ExpireAt:    resolveExpireAt(operation.ExpireAt, now, defaultTTL),
+			Disconnect:  presentDisconnect(operation.Disconnect),
+			DeferClient: operation.DeferClient,
 		}, nil
 	case KindInvalidateUserTokens:
 		if operation.Channel != "" {
@@ -98,6 +102,7 @@ func Resolve(operation Operation, now time.Time, defaultTTL time.Duration) (Noti
 			IssuedBefore: issuedBefore,
 			RevokedAt:    resolveRevokedAt(operation.RevokedAt, now),
 			ExpireAt:     resolveExpireAt(operation.ExpireAt, now, defaultTTL),
+			DeferClient:  operation.DeferClient,
 		}, nil
 	default:
 		return Notification{}, fmt.Errorf("%w: %q", ErrUnknownKind, operation.Kind)

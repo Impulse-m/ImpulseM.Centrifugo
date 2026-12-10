@@ -86,12 +86,13 @@ func (h *Executor) RevokeToken(ctx context.Context, cmd *RevokeTokenRequest) *Re
 		return resp
 	}
 	notification, respErr := resolveAccessRevoke(accessrevoke.Operation{
-		Kind:       accessrevoke.KindRevokeToken,
-		User:       cmd.User,
-		Session:    cmd.Uid,
-		RevokedAt:  cmd.RevokedAt,
-		ExpireAt:   cmd.ExpireAt,
-		Disconnect: accessrevoke.FromAPIDisconnect(cmd.Disconnect),
+		Kind:        accessrevoke.KindRevokeToken,
+		User:        cmd.User,
+		Session:     cmd.Uid,
+		RevokedAt:   cmd.RevokedAt,
+		ExpireAt:    cmd.ExpireAt,
+		Disconnect:  accessrevoke.FromAPIDisconnect(cmd.Disconnect),
+		DeferClient: cmd.DeferClient,
 	}, cfg.AccessRevoke, fromConsumer(ctx))
 	if respErr != nil {
 		resp.Error = respErr
@@ -125,6 +126,7 @@ func (h *Executor) InvalidateUserTokens(ctx context.Context, cmd *InvalidateUser
 		IssuedBefore: cmd.IssuedBefore,
 		RevokedAt:    cmd.RevokedAt,
 		ExpireAt:     cmd.ExpireAt,
+		DeferClient:  cmd.DeferClient,
 	}, cfg.AccessRevoke, fromConsumer(ctx))
 	if respErr != nil {
 		resp.Error = respErr

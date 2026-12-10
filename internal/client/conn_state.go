@@ -23,6 +23,7 @@ type rebindableClient interface {
 	Client
 	Disconnect(disconnect ...centrifuge.Disconnect)
 	BeginDisconnect(disconnect centrifuge.Disconnect) bool
+	DeferDisconnect(disconnect centrifuge.Disconnect)
 	Closing() bool
 	ExtState() any
 	SetExtState(v any)

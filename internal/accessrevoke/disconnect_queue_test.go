@@ -18,10 +18,15 @@ var testRetryKey = retryKey{user: "test-user"}
 
 // fakeConnection models a Core client for the queue: BeginDisconnect marks it closing and records the disconnect once,
 // and Closing reports the mark. It stays in the session index, so it models a close which has not completed.
+// DeferDisconnect models a deferred close as Core does: Closing reports it, BeginDisconnect refuses it, and the close
+// starts when no RPC of the connection is in flight, which rpcStarted and rpcFinished count.
 type fakeConnection struct {
 	id          string
 	closing     atomic.Bool
 	mu          sync.Mutex
+	deferred    bool
+	pending     *centrifuge.Disconnect
+	inflight    int
 	disconnects []centrifuge.Disconnect
 	times       []time.Time
 }
@@ -31,26 +36,73 @@ func (c *fakeConnection) ID() string {
 	return c.id
 }
 
-// BeginDisconnect implements Connection. Like Client.BeginDisconnect, a call on a closing connection does nothing.
+// BeginDisconnect implements Connection. Like Client.BeginDisconnect, a call on a closing connection does nothing, and
+// so does a call on a deferred one, since the deferral decides the close.
 func (c *fakeConnection) BeginDisconnect(disconnect centrifuge.Disconnect) bool {
-	if c.closing.Swap(true) {
-		return false
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.disconnects = append(c.disconnects, disconnect)
-	c.times = append(c.times, time.Now())
-	return true
+	if c.deferred {
+		return false
+	}
+	return c.beginLocked(disconnect)
 }
 
-// Closing implements Connection.
+// DeferDisconnect implements Connection. Like Client.DeferDisconnect, it keeps the first disconnect unless the new one is
+// terminal and the stored one is not, and it starts the close at once when no RPC is in flight. On a connection whose
+// close has begun it changes nothing.
+func (c *fakeConnection) DeferDisconnect(disconnect centrifuge.Disconnect) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closing.Load() {
+		return
+	}
+	if c.pending == nil || (isTerminal(disconnect) && !isTerminal(*c.pending)) {
+		c.pending = &disconnect
+	}
+	c.deferred = true
+	if c.inflight == 0 {
+		c.beginLocked(*c.pending)
+	}
+}
+
+// Closing implements Connection. A deferred connection is closing.
 func (c *fakeConnection) Closing() bool {
-	return c.closing.Load()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closing.Load() || c.deferred
 }
 
 // markClosing stands for a connection which closes by itself, not through the queue.
 func (c *fakeConnection) markClosing() {
 	c.closing.Store(true)
+}
+
+// rpcStarted counts an RPC of the connection in flight, which holds a deferred close.
+func (c *fakeConnection) rpcStarted() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.inflight++
+}
+
+// rpcFinished ends an RPC of the connection. The last one starts a deferred close with the pending disconnect.
+func (c *fakeConnection) rpcFinished() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.inflight--
+	if c.inflight == 0 && c.deferred && !c.closing.Load() {
+		c.beginLocked(*c.pending)
+	}
+}
+
+// beginLocked starts the close and records the disconnect. It is called with mu held and reports whether the close
+// began now.
+func (c *fakeConnection) beginLocked(disconnect centrifuge.Disconnect) bool {
+	if c.closing.Swap(true) {
+		return false
+	}
+	c.disconnects = append(c.disconnects, disconnect)
+	c.times = append(c.times, time.Now())
+	return true
 }
 
 func (c *fakeConnection) snapshot() ([]centrifuge.Disconnect, []time.Time) {

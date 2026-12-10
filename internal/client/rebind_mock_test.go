@@ -79,6 +79,10 @@ func (m *rebindClientMock) BeginDisconnect(disconnect centrifuge.Disconnect) boo
 	panic("rebindClientMock: BeginDisconnect is not expected, a test closes a real connection")
 }
 
+func (m *rebindClientMock) DeferDisconnect(disconnect centrifuge.Disconnect) {
+	panic("rebindClientMock: DeferDisconnect is not expected, a test closes a real connection")
+}
+
 func (m *rebindClientMock) Closing() bool {
 	return false
 }

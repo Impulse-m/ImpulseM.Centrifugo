@@ -16,10 +16,13 @@ const disconnectTerminalCode uint32 = 4500
 
 // Connection is a local client connection which can be disconnected and indexed by its ID. Satisfied by
 // *centrifuge.Client. BeginDisconnect starts the close and Closing reports whether a close has begun, so the queue never
-// disconnects a connection twice and never spends a rate token on one which is closing already.
+// disconnects a connection twice and never spends a rate token on one which is closing already. DeferDisconnect closes
+// the connection with the disconnect once its RPC calls in flight have replied, and merges into a deferred close which
+// is pending, so a closing connection can take a terminal disconnect without a second close.
 type Connection interface {
 	ID() string
 	BeginDisconnect(disconnect centrifuge.Disconnect) bool
+	DeferDisconnect(disconnect centrifuge.Disconnect)
 	Closing() bool
 }
 
@@ -105,6 +108,7 @@ func (q *DisconnectQueue) enqueue(
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if connection.Closing() {
+		connection.DeferDisconnect(disconnect)
 		return true
 	}
 	id := connection.ID()
@@ -217,7 +221,9 @@ func (q *DisconnectQueue) begin(connection Connection) {
 	if len(q.inflight) == 0 {
 		q.inflight = nil
 	}
-	if !connection.Closing() && connection.BeginDisconnect(queued.disconnect) {
+	if connection.Closing() || !connection.BeginDisconnect(queued.disconnect) {
+		connection.DeferDisconnect(queued.disconnect)
+	} else {
 		metrics.AccessRevokeDisconnectsTotal.WithLabelValues(string(queued.reason)).Inc()
 	}
 	q.releaseHeldLocked()

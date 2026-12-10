@@ -18,25 +18,9 @@ func (s *algorithms) verifyEd25519(token *jwt.Token) error {
 	if len(s.Ed25519) == 0 {
 		return fmt.Errorf("%w: %s", errDisabledAlgorithm, string(token.Header().Algorithm))
 	}
-	var verifier jwt.Verifier
-	kid := token.Header().KeyID
-	if kid == "" {
-		if len(s.Ed25519) != 1 {
-			return fmt.Errorf("%w: token without kid and %d Ed25519 keys configured", errUnknownEd25519KeyID, len(s.Ed25519))
-		}
-		for _, v := range s.Ed25519 {
-			verifier = v
-		}
-	} else {
-		verifier = s.Ed25519[kid]
-		if verifier == nil {
-			// A single key configured with ed25519_public_key is not bound to a kid, any kid selects it.
-			unkeyed, ok := s.Ed25519[""]
-			if !ok || len(s.Ed25519) != 1 {
-				return fmt.Errorf("%w: %q", errUnknownEd25519KeyID, kid)
-			}
-			verifier = unkeyed
-		}
+	verifier, err := selectVerifierByKID(s.Ed25519, token.Header().KeyID, errUnknownEd25519KeyID, "Ed25519")
+	if err != nil {
+		return err
 	}
 	return verifier.Verify(token)
 }

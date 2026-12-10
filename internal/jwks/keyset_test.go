@@ -201,7 +201,10 @@ func TestManagerFetchKey_AllKeysSkippedUsesStaleKeys(t *testing.T) {
 	require.NoError(t, err)
 
 	ts.handler.Store(rawJWKSHandler(`{"keys":[{"kty":"XYZ","kid":"kid","use":"sig"}]}`))
-	time.Sleep(2 * ttl)
+	require.Eventually(t, func() bool {
+		_, err := manager.cache.Get(cacheKey(ts.URL, "kid"))
+		return errors.Is(err, ErrCacheNotFound)
+	}, 10*ttl, ttl/20)
 	key, err := manager.FetchKey(ctx, "kid", nil)
 	require.NoError(t, err)
 	require.Equal(t, pubKey.N, parseRSA(t, key).N)

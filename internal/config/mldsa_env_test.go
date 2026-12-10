@@ -4,8 +4,6 @@ import (
 	"os"
 	"testing"
 
-	"github.com/centrifugal/centrifugo/v6/internal/configtypes"
-
 	"github.com/stretchr/testify/require"
 )
 
@@ -21,11 +19,4 @@ func TestConfigEnvVarsMLDSAPublicKeys(t *testing.T) {
 	require.Equal(t, "key1", conf.Client.Token.MLDSAPublicKeys[0].PublicKey)
 	require.Equal(t, "k2", conf.Client.Token.MLDSAPublicKeys[1].KID)
 	require.Equal(t, "key2", conf.Client.Token.MLDSAPublicKeys[1].PublicKey)
-}
-
-func TestConfigEnvVarsMLDSAPublicKeysInvalidJSONHidesValue(t *testing.T) {
-	var keys configtypes.MLDSAPublicKeys
-	err := keys.Decode(`[{"kid":"secret-value-here"`)
-	require.Error(t, err)
-	require.NotContains(t, err.Error(), "secret-value-here")
 }

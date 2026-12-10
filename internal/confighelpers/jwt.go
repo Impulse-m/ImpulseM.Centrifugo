@@ -2,7 +2,6 @@ package confighelpers
 
 import (
 	"crypto/ed25519"
-	"crypto/mldsa"
 	"fmt"
 
 	"github.com/centrifugal/centrifugo/v6/internal/configtypes"
@@ -58,20 +57,11 @@ func MakeVerifierConfig(tokenConf configtypes.Token) (jwtverify.VerifierConfig, 
 		cfg.Ed25519PublicKey = pubKey
 	}
 
-	if len(tokenConf.MLDSAPublicKeys) > 0 {
-		cfg.MLDSAPublicKeys = make(map[string]*mldsa.PublicKey, len(tokenConf.MLDSAPublicKeys))
+	mldsaPublicKeys, err := parseMLDSAPublicKeys(tokenConf.MLDSAPublicKeys)
+	if err != nil {
+		return jwtverify.VerifierConfig{}, err
 	}
-	for i, key := range tokenConf.MLDSAPublicKeys {
-		if _, ok := cfg.MLDSAPublicKeys[key.KID]; ok {
-			return jwtverify.VerifierConfig{}, fmt.Errorf("duplicate ML-DSA public key kid %q at index %d", key.KID, i)
-		}
-		// The parser error is left out: it can repeat the key.
-		pubKey, err := jwtutils.ParseMLDSAPublicKeyFromPEM([]byte(key.PublicKey))
-		if err != nil {
-			return jwtverify.VerifierConfig{}, fmt.Errorf("error parsing ML-DSA public key at index %d (kid %q)", i, key.KID)
-		}
-		cfg.MLDSAPublicKeys[key.KID] = pubKey
-	}
+	cfg.MLDSAPublicKeys = mldsaPublicKeys
 
 	cfg.JWKSPublicEndpoint = tokenConf.JWKSPublicEndpoint
 	cfg.Audience = tokenConf.Audience

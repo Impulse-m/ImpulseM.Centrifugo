@@ -72,25 +72,9 @@ func (s *algorithms) verifyMLDSA(token *jwt.Token) error {
 	if len(s.MLDSA) == 0 {
 		return fmt.Errorf("%w: %s", errDisabledAlgorithm, string(token.Header().Algorithm))
 	}
-	var verifier jwt.Verifier
-	kid := token.Header().KeyID
-	if kid == "" {
-		if len(s.MLDSA) != 1 {
-			return fmt.Errorf("%w: token without kid and %d ML-DSA keys configured", errUnknownMLDSAKeyID, len(s.MLDSA))
-		}
-		for _, v := range s.MLDSA {
-			verifier = v
-		}
-	} else {
-		verifier = s.MLDSA[kid]
-		if verifier == nil {
-			// A single key configured without kid is not bound to a kid, any kid selects it.
-			unkeyed, ok := s.MLDSA[""]
-			if !ok || len(s.MLDSA) != 1 {
-				return fmt.Errorf("%w: %q", errUnknownMLDSAKeyID, kid)
-			}
-			verifier = unkeyed
-		}
+	verifier, err := selectVerifierByKID(s.MLDSA, token.Header().KeyID, errUnknownMLDSAKeyID, "ML-DSA")
+	if err != nil {
+		return err
 	}
 	return verifier.Verify(token)
 }

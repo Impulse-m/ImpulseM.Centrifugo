@@ -67,6 +67,9 @@ type Token struct {
 
 	// Ed25519PublicKeys is a list of static Ed25519 public keys used to validate EdDSA tokens.
 	Ed25519PublicKeys Ed25519PublicKeys `mapstructure:"ed25519_public_keys" json:"ed25519_public_keys" envconfig:"ed25519_public_keys" yaml:"ed25519_public_keys" toml:"ed25519_public_keys" expose:"full" doc:"A list of static Ed25519 public keys used to validate EdDSA tokens."`
+
+	// MLDSAPublicKeys is a list of static ML-DSA public keys used to validate ML-DSA signed tokens.
+	MLDSAPublicKeys MLDSAPublicKeys `mapstructure:"mldsa_public_keys" json:"mldsa_public_keys" envconfig:"mldsa_public_keys" yaml:"mldsa_public_keys" toml:"mldsa_public_keys" expose:"full" doc:"A list of static ML-DSA public keys (RFC 9964) used to validate ML-DSA signed tokens."`
 }
 
 // SubscriptionToken can be used to set custom configuration for subscription tokens.

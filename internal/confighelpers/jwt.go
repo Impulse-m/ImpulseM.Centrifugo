@@ -57,6 +57,12 @@ func MakeVerifierConfig(tokenConf configtypes.Token) (jwtverify.VerifierConfig, 
 		cfg.Ed25519PublicKey = pubKey
 	}
 
+	mldsaPublicKeys, err := parseMLDSAPublicKeys(tokenConf.MLDSAPublicKeys)
+	if err != nil {
+		return jwtverify.VerifierConfig{}, err
+	}
+	cfg.MLDSAPublicKeys = mldsaPublicKeys
+
 	cfg.JWKSPublicEndpoint = tokenConf.JWKSPublicEndpoint
 	cfg.Audience = tokenConf.Audience
 	cfg.AudienceRegex = tokenConf.AudienceRegex

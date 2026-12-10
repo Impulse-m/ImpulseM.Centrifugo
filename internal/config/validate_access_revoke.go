@@ -15,26 +15,15 @@ func validateEd25519PublicKeys(name string, token configtypes.Token) error {
 	if token.Ed25519PublicKey != "" && token.JWKSPublicEndpoint != "" {
 		return fmt.Errorf("in %s: ed25519_public_key can not be used together with jwks_public_endpoint", name)
 	}
-	if len(token.Ed25519PublicKeys) == 0 {
-		return nil
+	return validatePublicKeyList(name, "ed25519_public_keys", token.JWKSPublicEndpoint, ed25519PublicKeyEntries(token.Ed25519PublicKeys))
+}
+
+func ed25519PublicKeyEntries(keys configtypes.Ed25519PublicKeys) []publicKeyEntry {
+	entries := make([]publicKeyEntry, 0, len(keys))
+	for _, key := range keys {
+		entries = append(entries, publicKeyEntry{kid: key.KID, publicKey: key.PublicKey})
 	}
-	if token.JWKSPublicEndpoint != "" {
-		return fmt.Errorf("in %s: ed25519_public_keys can not be used together with jwks_public_endpoint", name)
-	}
-	seenKIDs := make(map[string]struct{}, len(token.Ed25519PublicKeys))
-	for i, key := range token.Ed25519PublicKeys {
-		if key.PublicKey == "" {
-			return fmt.Errorf("in %s: ed25519_public_keys[%d]: public_key is required", name, i)
-		}
-		if key.KID == "" && len(token.Ed25519PublicKeys) > 1 {
-			return fmt.Errorf("in %s: ed25519_public_keys[%d]: kid is required when more than one key is configured", name, i)
-		}
-		if _, ok := seenKIDs[key.KID]; ok {
-			return fmt.Errorf("in %s: ed25519_public_keys[%d]: duplicate kid \"%s\"", name, i, key.KID)
-		}
-		seenKIDs[key.KID] = struct{}{}
-	}
-	return nil
+	return entries
 }
 
 var knownAccessRevokeStorageTypes = []string{"", "memory"}

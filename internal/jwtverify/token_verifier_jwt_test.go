@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/centrifugal/centrifugo/v6/internal/config"
+	"github.com/centrifugal/centrifugo/v6/internal/jwks"
 
 	"github.com/centrifugal/centrifuge"
 	"github.com/cristalhq/jwt/v5"
@@ -668,6 +669,7 @@ func Test_tokenVerifierJWT_VerifyConnectTokenWithJWK(t *testing.T) {
 		want    ConnectToken
 		wantErr bool
 		expired bool
+		errKind error
 	}{
 		{
 			name:  "OK",
@@ -703,6 +705,8 @@ func Test_tokenVerifierJWT_VerifyConnectTokenWithJWK(t *testing.T) {
 			jwk:     jwk{kty: "HS", use: "sig", kid: "invalidkeytype"},
 			want:    ConnectToken{},
 			wantErr: true,
+			// A set in which no key can be used is an unavailable endpoint, not a token error.
+			errKind: jwks.ErrUnavailable,
 		},
 	}
 
@@ -728,6 +732,9 @@ func Test_tokenVerifierJWT_VerifyConnectTokenWithJWK(t *testing.T) {
 			got, err := verifier.VerifyConnectToken(token, false)
 			if tt.wantErr {
 				r.Error(err)
+				if tt.errKind != nil {
+					r.ErrorIs(err, tt.errKind)
+				}
 				return
 			}
 

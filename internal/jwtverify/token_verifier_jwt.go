@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
@@ -60,6 +61,11 @@ type VerifierConfig struct {
 	// "kid" is accepted only when exactly one key is configured. Zero value means that EdDSA
 	// tokens won't be allowed.
 	Ed25519PublicKeys map[string]ed25519.PublicKey
+
+	// MLDSAPublicKeys are public keys used to validate connection and subscription tokens generated using
+	// ML-DSA (RFC 9964). Keys are selected by token "kid" header, with the rules of Ed25519PublicKeys. Zero
+	// value means that ML-DSA tokens won't be allowed.
+	MLDSAPublicKeys map[string]*mldsa.PublicKey
 
 	// JWKSPublicEndpoint is a public url used to validate connection and subscription
 	// tokens generated using rotating RSA public keys. Zero value means that JSON Web Key Sets
@@ -122,6 +128,9 @@ func (c VerifierConfig) Validate() error {
 	if c.Ed25519PublicKey != nil && len(c.Ed25519PublicKeys) > 0 {
 		return errors.New("can not use ed25519_public_key together with ed25519_public_keys, configure only one of them")
 	}
+	if c.JWKSPublicEndpoint != "" && len(c.MLDSAPublicKeys) > 0 {
+		return errors.New("can not use ML-DSA public keys together with JWKS public endpoint, configure only one of them")
+	}
 	if c.JWKSPublicEndpoint != "" {
 		if err := validateJWKSEndpointSafety(c.JWKSPublicEndpoint, c.IssuerRegex, c.AudienceRegex); err != nil {
 			if c.InsecureSkipJWKSEndpointSafetyCheck {
@@ -182,6 +191,9 @@ func NewTokenVerifierJWT(config VerifierConfig, cfgContainer *config.Container) 
 			return nil, fmt.Errorf("error initializing token algorithms: %w", err)
 		}
 		if err = alg.setEd25519Keys(config.Ed25519PublicKeys); err != nil {
+			return nil, fmt.Errorf("error initializing token algorithms: %w", err)
+		}
+		if err = alg.setMLDSAKeys(config.MLDSAPublicKeys); err != nil {
 			return nil, fmt.Errorf("error initializing token algorithms: %w", err)
 		}
 		verifier.algorithms = alg
@@ -298,8 +310,11 @@ func (j *jwksManager) verify(token *jwt.Token, tokenVars map[string]any) error {
 		return err
 	}
 
-	if key.Kty != "RSA" && key.Kty != "EC" && key.Kty != "OKP" {
+	if key.Kty != "RSA" && key.Kty != "EC" && key.Kty != "OKP" && key.Kty != "AKP" {
 		return errUnsupportedAlgorithm
+	}
+	if key.Kty == "AKP" {
+		return verifyMLDSAKey(token, key)
 	}
 
 	spec, err := key.ParseKeySpec()
@@ -381,6 +396,8 @@ type algorithms struct {
 	ES512 jwt.Verifier
 	// Ed25519 verifiers keyed by kid. The static Ed25519PublicKey is registered under the empty kid.
 	Ed25519 map[string]jwt.Verifier
+	// ML-DSA verifiers keyed by kid, configured with MLDSAPublicKeys.
+	MLDSA map[string]jwt.Verifier
 }
 
 func newAlgorithms(tokenHMACSecretKey string, rsaPubKey *rsa.PublicKey, ecdsaPubKey *ecdsa.PublicKey, ed25519PubKey ed25519.PublicKey) (*algorithms, error) {
@@ -486,6 +503,8 @@ func (s *algorithms) verify(token *jwt.Token) error {
 	switch token.Header().Algorithm {
 	case jwt.EdDSA:
 		return s.verifyEd25519(token)
+	case algMLDSA44, algMLDSA65, algMLDSA87:
+		return s.verifyMLDSA(token)
 	case jwt.HS256:
 		verifier = s.HS256
 	case jwt.HS384:

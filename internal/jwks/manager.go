@@ -2,7 +2,6 @@ package jwks
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rakutentech/jwk-go/jwk"
 	"github.com/rs/zerolog/log"
 	"github.com/valyala/fasttemplate"
 	"golang.org/x/sync/singleflight"
@@ -41,9 +39,6 @@ const (
 	// verified at this point either.
 	_maxTrackedEndpoints = 1024
 )
-
-// JWK represents an unparsed JSON Web Key (JWK) in its wire format.
-type JWK = jwk.JWK
 
 var (
 	// ErrInvalidURL returned when input url has invalid format.
@@ -278,7 +273,6 @@ func (m *Manager) fetchKeys(ctx context.Context, jwkURL string) (map[string]*JWK
 		return nil, err
 	}
 
-	var set jwk.KeySpecSet
 	var data []byte
 	var lastError error
 
@@ -297,25 +291,14 @@ func (m *Manager) fetchKeys(ctx context.Context, jwkURL string) (map[string]*JWK
 		break
 	}
 
-	if err := json.Unmarshal(data, &set); err != nil {
-		return nil, fmt.Errorf("%w: %v", errUnmarshal, err)
+	keys, err := parseKeySet(data)
+	if err != nil {
+		return nil, err
 	}
 
-	keys := make(map[string]*JWK, len(set.Keys))
-	cached := make(map[string]*JWK, len(set.Keys))
-	for _, spec := range set.Keys {
-		key, err := spec.ToJWK()
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", errConvert, err)
-		}
-
-		if key.Use != "sig" {
-			// Not interested in other types of Use in Centrifugo.
-			continue
-		}
-
-		keys[key.Kid] = key
-		cached[cacheKey(jwkURL, key.Kid)] = key
+	cached := make(map[string]*JWK, len(keys))
+	for kid, key := range keys {
+		cached[cacheKey(jwkURL, kid)] = key
 	}
 
 	// Save new set into cache. Keys the endpoint no longer returns are

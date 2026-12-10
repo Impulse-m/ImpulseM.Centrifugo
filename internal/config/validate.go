@@ -614,6 +614,12 @@ func validateTokens(cfg Config) error {
 	if err := validateEd25519PublicKeys("client.subscription_token.token", cfg.Client.SubscriptionToken.Token); err != nil {
 		return err
 	}
+	if err := validateMLDSAPublicKeys("client.token", cfg.Client.Token); err != nil {
+		return err
+	}
+	if err := validateMLDSAPublicKeys("client.subscription_token.token", cfg.Client.SubscriptionToken.Token); err != nil {
+		return err
+	}
 	return nil
 }
 

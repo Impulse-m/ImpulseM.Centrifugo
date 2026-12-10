@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rakutentech/jwk-go/jwk"
 	"github.com/stretchr/testify/require"
 )
 
@@ -35,10 +36,12 @@ func TestTTLCacheAdd(t *testing.T) {
 			for i := 0; i < tc.Ops; i++ {
 				kid := fmt.Sprintf("key-%d", i+1)
 				require.NoError(t, cache.Add(kid, &JWK{
-					Kid: kid,
-					Kty: "RSA",
-					Alg: "RS256",
-					Use: "sig",
+					JWK: &jwk.JWK{
+						Kid: kid,
+						Kty: "RSA",
+						Alg: "RS256",
+						Use: "sig",
+					},
 				}))
 			}
 		})
@@ -55,20 +58,24 @@ func TestTTLCacheGet(t *testing.T) {
 		{
 			Name: "OK",
 			Key: &JWK{
-				Kid: "202101",
-				Kty: "RSA",
-				Alg: "RS256",
-				Use: "sig",
+				JWK: &jwk.JWK{
+					Kid: "202101",
+					Kty: "RSA",
+					Alg: "RS256",
+					Use: "sig",
+				},
 			},
 			Kid: "202101",
 		},
 		{
 			Name: "NotFound",
 			Key: &JWK{
-				Kid: "202101",
-				Kty: "RSA",
-				Alg: "RS256",
-				Use: "sig",
+				JWK: &jwk.JWK{
+					Kid: "202101",
+					Kty: "RSA",
+					Alg: "RS256",
+					Use: "sig",
+				},
 			},
 			Kid:   "202102",
 			Error: ErrCacheNotFound,
@@ -122,10 +129,12 @@ func TestTTLCacheRemove(t *testing.T) {
 			for i := 0; i < tc.NumAdd; i++ {
 				kid := fmt.Sprintf("key-%d", i+1)
 				require.NoError(t, cache.Add(kid, &JWK{
-					Kid: kid,
-					Kty: "RSA",
-					Alg: "RS256",
-					Use: "sig",
+					JWK: &jwk.JWK{
+						Kid: kid,
+						Kty: "RSA",
+						Alg: "RS256",
+						Use: "sig",
+					},
 				}))
 			}
 
@@ -147,10 +156,12 @@ func TestTTLCacheCleanup(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		kid := fmt.Sprintf("key-%d", i+1)
 		require.NoError(t, cache.Add(kid, &JWK{
-			Kid: kid,
-			Kty: "RSA",
-			Alg: "RS256",
-			Use: "sig",
+			JWK: &jwk.JWK{
+				Kid: kid,
+				Kty: "RSA",
+				Alg: "RS256",
+				Use: "sig",
+			},
 		}))
 	}
 
@@ -166,7 +177,7 @@ func TestTTLCacheGetDoesNotExtendTTL(t *testing.T) {
 	const ttl = 100 * time.Millisecond
 	cache := NewTTLCache(ttl)
 	t.Cleanup(func() { _ = cache.Stop() })
-	require.NoError(t, cache.Add("kid", &JWK{Kid: "kid"}))
+	require.NoError(t, cache.Add("kid", &JWK{JWK: &jwk.JWK{Kid: "kid"}}))
 
 	// Getting it far more often than the TTL does not keep it.
 	require.Eventually(t, func() bool {
@@ -184,7 +195,7 @@ func TestTTLCacheGetStale(t *testing.T) {
 	_, err := cache.GetStale("kid", time.Minute)
 	require.ErrorIs(t, err, ErrCacheNotFound)
 
-	require.NoError(t, cache.Add("kid", &JWK{Kid: "kid"}))
+	require.NoError(t, cache.Add("kid", &JWK{JWK: &jwk.JWK{Kid: "kid"}}))
 	require.Eventually(t, func() bool {
 		_, err := cache.Get("kid")
 		return errors.Is(err, ErrCacheNotFound)
@@ -204,8 +215,8 @@ func TestTTLCacheCleanupKeepsUsedItems(t *testing.T) {
 	const ttl = 100 * time.Millisecond
 	cache := NewTTLCache(ttl)
 	t.Cleanup(func() { _ = cache.Stop() })
-	require.NoError(t, cache.Add("used", &JWK{Kid: "used"}))
-	require.NoError(t, cache.Add("unused", &JWK{Kid: "unused"}))
+	require.NoError(t, cache.Add("used", &JWK{JWK: &jwk.JWK{Kid: "used"}}))
+	require.NoError(t, cache.Add("unused", &JWK{JWK: &jwk.JWK{Kid: "unused"}}))
 
 	require.Eventually(t, func() bool {
 		if _, err := cache.GetStale("used", 0); err != nil {
@@ -229,11 +240,14 @@ func (tc *TTLCache) has(cacheKey string) bool {
 func TestTTLCacheReplacePrefix(t *testing.T) {
 	cache := NewTTLCache(time.Minute)
 	t.Cleanup(func() { _ = cache.Stop() })
-	require.NoError(t, cache.Add("a/1", &JWK{Kid: "1"}))
-	require.NoError(t, cache.Add("a/2", &JWK{Kid: "2"}))
-	require.NoError(t, cache.Add("b/1", &JWK{Kid: "1"}))
+	require.NoError(t, cache.Add("a/1", &JWK{JWK: &jwk.JWK{Kid: "1"}}))
+	require.NoError(t, cache.Add("a/2", &JWK{JWK: &jwk.JWK{Kid: "2"}}))
+	require.NoError(t, cache.Add("b/1", &JWK{JWK: &jwk.JWK{Kid: "1"}}))
 
-	require.NoError(t, cache.ReplacePrefix("a/", map[string]*JWK{"a/2": {Kid: "2"}, "a/3": {Kid: "3"}}))
+	require.NoError(t, cache.ReplacePrefix("a/", map[string]*JWK{
+		"a/2": {JWK: &jwk.JWK{Kid: "2"}},
+		"a/3": {JWK: &jwk.JWK{Kid: "3"}},
+	}))
 
 	_, err := cache.Get("a/1")
 	require.ErrorIs(t, err, ErrCacheNotFound)
@@ -248,7 +262,7 @@ func TestTTLCacheReplacePrefix(t *testing.T) {
 func TestTTLCacheGetDoesNotAllocate(t *testing.T) {
 	cache := NewTTLCache(time.Minute)
 	t.Cleanup(func() { _ = cache.Stop() })
-	require.NoError(t, cache.Add("kid", &JWK{Kid: "kid"}))
+	require.NoError(t, cache.Add("kid", &JWK{JWK: &jwk.JWK{Kid: "kid"}}))
 
 	allocs := testing.AllocsPerRun(100, func() {
 		if _, err := cache.Get("kid"); err != nil {
@@ -262,7 +276,7 @@ func TestTTLCacheGetDoesNotAllocate(t *testing.T) {
 func BenchmarkTTLCacheGetParallel(b *testing.B) {
 	cache := NewTTLCache(time.Minute)
 	b.Cleanup(func() { _ = cache.Stop() })
-	require.NoError(b, cache.Add("kid", &JWK{Kid: "kid"}))
+	require.NoError(b, cache.Add("kid", &JWK{JWK: &jwk.JWK{Kid: "kid"}}))
 	b.ReportAllocs()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {

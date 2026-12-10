@@ -1043,6 +1043,13 @@ message DisconnectRequest {
     FilterNode label_filter = 6;
     // all_users works as SubscribeRequest.all_users. Centrifugo PRO only.
     bool all_users = 7;
+    // defer_client is the ID of a connection that closes after its RPC calls
+    // in flight have replied. Set it to the client of the RPC proxy request
+    // that triggered this call. Only the connection with this ID is deferred,
+    // and only when it matches the other filters. Cannot be combined with a
+    // different client, with whitelist naming the same client, with code 3000
+    // or 3008, or with all_users or label_filter. Optional.
+    string defer_client = 1000;
 }
 
 // DisconnectResponse is the response to a DisconnectRequest.
@@ -1573,6 +1580,11 @@ message RevokeTokenRequest {
     // code 3005 (connection expired). Code must be in 4000-4999 and reason
     // at most 123 bytes.
     Disconnect disconnect = 5;
+    // defer_client is the ID of a connection that closes after its RPC calls
+    // in flight have replied. Set it to the client of the RPC proxy request
+    // that triggered this call, when that connection matches the revocation.
+    // Other matching connections close as usual. Optional.
+    string defer_client = 1000;
 }
 
 // RevokeTokenResult is the result of a revoke token call. Empty at the
@@ -1605,6 +1617,11 @@ message InvalidateUserTokensRequest {
     string channel = 4;
     uint64 generation = 5;
     int64 revoked_at = 6;
+    // defer_client is the ID of a connection that closes after its RPC calls
+    // in flight have replied. Set it to the client of the RPC proxy request
+    // that triggered this call, when that connection matches the
+    // invalidation. Other matching connections close as usual. Optional.
+    string defer_client = 1000;
 }
 
 // InvalidateUserTokensResult is the result of an invalidate user tokens

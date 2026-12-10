@@ -2343,7 +2343,14 @@ type DisconnectRequest struct {
 	// filter. Centrifugo PRO only.
 	LabelFilter *FilterNode `protobuf:"bytes,6,opt,name=label_filter,json=labelFilter,proto3" json:"label_filter,omitempty"`
 	// all_users works as SubscribeRequest.all_users. Centrifugo PRO only.
-	AllUsers      bool `protobuf:"varint,7,opt,name=all_users,json=allUsers,proto3" json:"all_users,omitempty"`
+	AllUsers bool `protobuf:"varint,7,opt,name=all_users,json=allUsers,proto3" json:"all_users,omitempty"`
+	// defer_client is the ID of a connection that closes after its RPC calls
+	// in flight have replied. Set it to the client of the RPC proxy request
+	// that triggered this call. Only the connection with this ID is deferred,
+	// and only when it matches the other filters. Cannot be combined with a
+	// different client, with whitelist naming the same client, with code 3000
+	// or 3008, or with all_users or label_filter. Optional.
+	DeferClient   string `protobuf:"bytes,1000,opt,name=defer_client,json=deferClient,proto3" json:"defer_client,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2425,6 +2432,13 @@ func (x *DisconnectRequest) GetAllUsers() bool {
 		return x.AllUsers
 	}
 	return false
+}
+
+func (x *DisconnectRequest) GetDeferClient() string {
+	if x != nil {
+		return x.DeferClient
+	}
+	return ""
 }
 
 // DisconnectResponse is the response to a DisconnectRequest.
@@ -5651,7 +5665,12 @@ type RevokeTokenRequest struct {
 	// session are closed with. Optional: without it they are closed with
 	// code 3005 (connection expired). Code must be in 4000-4999 and reason
 	// at most 123 bytes.
-	Disconnect    *Disconnect `protobuf:"bytes,5,opt,name=disconnect,proto3" json:"disconnect,omitempty"`
+	Disconnect *Disconnect `protobuf:"bytes,5,opt,name=disconnect,proto3" json:"disconnect,omitempty"`
+	// defer_client is the ID of a connection that closes after its RPC calls
+	// in flight have replied. Set it to the client of the RPC proxy request
+	// that triggered this call, when that connection matches the revocation.
+	// Other matching connections close as usual. Optional.
+	DeferClient   string `protobuf:"bytes,1000,opt,name=defer_client,json=deferClient,proto3" json:"defer_client,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5719,6 +5738,13 @@ func (x *RevokeTokenRequest) GetDisconnect() *Disconnect {
 		return x.Disconnect
 	}
 	return nil
+}
+
+func (x *RevokeTokenRequest) GetDeferClient() string {
+	if x != nil {
+		return x.DeferClient
+	}
+	return ""
 }
 
 // RevokeTokenResult is the result of a revoke token call. Empty at the
@@ -5830,9 +5856,14 @@ type InvalidateUserTokensRequest struct {
 	IssuedBefore int64 `protobuf:"varint,3,opt,name=issued_before,json=issuedBefore,proto3" json:"issued_before,omitempty"`
 	// channel limits the invalidation to subscription tokens for this
 	// channel.
-	Channel       string `protobuf:"bytes,4,opt,name=channel,proto3" json:"channel,omitempty"`
-	Generation    uint64 `protobuf:"varint,5,opt,name=generation,proto3" json:"generation,omitempty"`
-	RevokedAt     int64  `protobuf:"varint,6,opt,name=revoked_at,json=revokedAt,proto3" json:"revoked_at,omitempty"`
+	Channel    string `protobuf:"bytes,4,opt,name=channel,proto3" json:"channel,omitempty"`
+	Generation uint64 `protobuf:"varint,5,opt,name=generation,proto3" json:"generation,omitempty"`
+	RevokedAt  int64  `protobuf:"varint,6,opt,name=revoked_at,json=revokedAt,proto3" json:"revoked_at,omitempty"`
+	// defer_client is the ID of a connection that closes after its RPC calls
+	// in flight have replied. Set it to the client of the RPC proxy request
+	// that triggered this call, when that connection matches the
+	// invalidation. Other matching connections close as usual. Optional.
+	DeferClient   string `protobuf:"bytes,1000,opt,name=defer_client,json=deferClient,proto3" json:"defer_client,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5907,6 +5938,13 @@ func (x *InvalidateUserTokensRequest) GetRevokedAt() int64 {
 		return x.RevokedAt
 	}
 	return 0
+}
+
+func (x *InvalidateUserTokensRequest) GetDeferClient() string {
+	if x != nil {
+		return x.DeferClient
+	}
+	return ""
 }
 
 // InvalidateUserTokensResult is the result of an invalidate user tokens
@@ -11648,7 +11686,7 @@ const file_api_proto_rawDesc = "" +
 	"\n" +
 	"Disconnect\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\rR\x04code\x12\x16\n" +
-	"\x06reason\x18\x02 \x01(\tR\x06reasonJ\x04\b\x03\x10\x04\"\xa7\x02\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reasonJ\x04\b\x03\x10\x04\"\xcb\x02\n" +
 	"\x11DisconnectRequest\x12\x12\n" +
 	"\x04user\x18\x01 \x01(\tR\x04user\x12F\n" +
 	"\n" +
@@ -11658,7 +11696,8 @@ const file_api_proto_rawDesc = "" +
 	"\twhitelist\x18\x04 \x03(\tR\twhitelist\x12\x18\n" +
 	"\asession\x18\x05 \x01(\tR\asession\x12I\n" +
 	"\flabel_filter\x18\x06 \x01(\v2&.centrifugal.centrifugo.api.FilterNodeR\vlabelFilter\x12\x1b\n" +
-	"\tall_users\x18\a \x01(\bR\ballUsers\"\x93\x01\n" +
+	"\tall_users\x18\a \x01(\bR\ballUsers\x12\"\n" +
+	"\fdefer_client\x18\xe8\a \x01(\tR\vdeferClient\"\x93\x01\n" +
 	"\x12DisconnectResponse\x127\n" +
 	"\x05error\x18\x01 \x01(\v2!.centrifugal.centrifugo.api.ErrorR\x05error\x12D\n" +
 	"\x06result\x18\x02 \x01(\v2,.centrifugal.centrifugo.api.DisconnectResultR\x06result\"\x12\n" +
@@ -11869,7 +11908,7 @@ const file_api_proto_rawDesc = "" +
 	"\x11UnblockUserResult\"\x95\x01\n" +
 	"\x13UnblockUserResponse\x127\n" +
 	"\x05error\x18\x01 \x01(\v2!.centrifugal.centrifugo.api.ErrorR\x05error\x12E\n" +
-	"\x06result\x18\x02 \x01(\v2-.centrifugal.centrifugo.api.UnblockUserResultR\x06result\"\xbe\x01\n" +
+	"\x06result\x18\x02 \x01(\v2-.centrifugal.centrifugo.api.UnblockUserResultR\x06result\"\xe2\x01\n" +
 	"\x12RevokeTokenRequest\x12\x1b\n" +
 	"\texpire_at\x18\x01 \x01(\x03R\bexpireAt\x12\x10\n" +
 	"\x03uid\x18\x02 \x01(\tR\x03uid\x12\x12\n" +
@@ -11878,11 +11917,12 @@ const file_api_proto_rawDesc = "" +
 	"revoked_at\x18\x04 \x01(\x03R\trevokedAt\x12F\n" +
 	"\n" +
 	"disconnect\x18\x05 \x01(\v2&.centrifugal.centrifugo.api.DisconnectR\n" +
-	"disconnect\"\x13\n" +
+	"disconnect\x12\"\n" +
+	"\fdefer_client\x18\xe8\a \x01(\tR\vdeferClient\"\x13\n" +
 	"\x11RevokeTokenResult\"\x95\x01\n" +
 	"\x13RevokeTokenResponse\x127\n" +
 	"\x05error\x18\x01 \x01(\v2!.centrifugal.centrifugo.api.ErrorR\x05error\x12E\n" +
-	"\x06result\x18\x02 \x01(\v2-.centrifugal.centrifugo.api.RevokeTokenResultR\x06result\"\xcc\x01\n" +
+	"\x06result\x18\x02 \x01(\v2-.centrifugal.centrifugo.api.RevokeTokenResultR\x06result\"\xf0\x01\n" +
 	"\x1bInvalidateUserTokensRequest\x12\x1b\n" +
 	"\texpire_at\x18\x01 \x01(\x03R\bexpireAt\x12\x12\n" +
 	"\x04user\x18\x02 \x01(\tR\x04user\x12#\n" +
@@ -11892,7 +11932,8 @@ const file_api_proto_rawDesc = "" +
 	"generation\x18\x05 \x01(\x04R\n" +
 	"generation\x12\x1d\n" +
 	"\n" +
-	"revoked_at\x18\x06 \x01(\x03R\trevokedAt\"\x1c\n" +
+	"revoked_at\x18\x06 \x01(\x03R\trevokedAt\x12\"\n" +
+	"\fdefer_client\x18\xe8\a \x01(\tR\vdeferClient\"\x1c\n" +
 	"\x1aInvalidateUserTokensResult\"\xa7\x01\n" +
 	"\x1cInvalidateUserTokensResponse\x127\n" +
 	"\x05error\x18\x01 \x01(\v2!.centrifugal.centrifugo.api.ErrorR\x05error\x12N\n" +

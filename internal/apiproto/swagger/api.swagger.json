@@ -2865,6 +2865,10 @@
         "all_users": {
           "type": "boolean",
           "description": "all_users works as SubscribeRequest.all_users. Centrifugo PRO only."
+        },
+        "defer_client": {
+          "type": "string",
+          "description": "defer_client is the ID of a connection that closes after its RPC calls\nin flight have replied. Set it to the client of the RPC proxy request\nthat triggered this call. Only the connection with this ID is deferred,\nand only when it matches the other filters. Cannot be combined with a\ndifferent client, with whitelist naming the same client, with code 3000\nor 3008, or with all_users or label_filter. Optional."
         }
       },
       "description": "DisconnectRequest disconnects a user's connections."
@@ -3154,6 +3158,10 @@
         },
         "revoked_at": {
           "type": "integer"
+        },
+        "defer_client": {
+          "type": "string",
+          "description": "defer_client is the ID of a connection that closes after its RPC calls\nin flight have replied. Set it to the client of the RPC proxy request\nthat triggered this call, when that connection matches the\ninvalidation. Other matching connections close as usual. Optional."
         }
       },
       "description": "InvalidateUserTokensRequest revokes all tokens of a user issued before a\ncertain time (based on the iat claim of a JWT). Centrifugo PRO only."
@@ -4368,6 +4376,10 @@
         "disconnect": {
           "$ref": "#/definitions/api.Disconnect",
           "description": "disconnect is the code and reason the connections with the revoked\nsession are closed with. Optional: without it they are closed with\ncode 3005 (connection expired). Code must be in 4000-4999 and reason\nat most 123 bytes."
+        },
+        "defer_client": {
+          "type": "string",
+          "description": "defer_client is the ID of a connection that closes after its RPC calls\nin flight have replied. Set it to the client of the RPC proxy request\nthat triggered this call, when that connection matches the revocation.\nOther matching connections close as usual. Optional."
         }
       },
       "description": "RevokeTokenRequest revokes a token by its unique ID (jti claim of a JWT).\nClients using the token are disconnected shortly, and can not connect\nwith it again. Centrifugo PRO only."

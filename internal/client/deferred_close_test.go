@@ -274,7 +274,7 @@ func TestDeferredCloseExpiryClosesAtOnce(t *testing.T) {
 
 	// The expiry closes the connection with the call still in flight, so the logged out close does not wait for it.
 	disconnect := transport.waitDisconnect(t)
-	require.NotEqual(t, deferCloseLoggedOut, disconnect)
+	require.Equal(t, centrifuge.DisconnectExpired, disconnect)
 	require.Equal(t, 1, transport.replyCount(), "only the connect reply is written before the expiry close")
 	close(rpcProxy.release)
 }

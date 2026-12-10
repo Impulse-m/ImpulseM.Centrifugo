@@ -1,86 +1,33 @@
 package accessrevoke
 
 import (
-	"bytes"
-	"context"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/centrifugal/centrifugo/v6/internal/tools"
 
 	"github.com/centrifugal/centrifuge"
-	"github.com/centrifugal/protocol"
 	"github.com/stretchr/testify/require"
 )
 
-// heldRPC holds the RPC calls of the test clients of a node. Each call sends on entered when it starts, then blocks until
-// releaseCalls is called.
-type heldRPC struct {
-	entered chan struct{}
-	release chan struct{}
-	once    sync.Once
-}
-
-// releaseCalls lets the held calls finish. It is safe to call more than once.
-func (h *heldRPC) releaseCalls() {
-	h.once.Do(func() {
-		close(h.release)
-	})
-}
-
-// newHeldRPCNode returns a node whose clients hold every RPC call until releaseCalls is called. The held calls are released
-// before the node shuts down. The node records the close of every client, as newCloseRecorder does.
-func newHeldRPCNode(t *testing.T) (*centrifuge.Node, *closeRecorder, *heldRPC) {
+// newHeldRPCNode returns a node whose clients hold every RPC call until the held RPCs are released, and the recorder of the
+// closes of its clients. The held calls are released when the test ends, before the node shuts down.
+func newHeldRPCNode(t *testing.T) (*centrifuge.Node, *closeRecorder, *tools.HeldRPC) {
 	t.Helper()
 	node := newRevokeTestNode(t)
 	recorder := &closeRecorder{closes: make(map[string]centrifuge.Disconnect)}
-	held := &heldRPC{
-		entered: make(chan struct{}, 16),
-		release: make(chan struct{}),
-	}
-	t.Cleanup(held.releaseCalls)
-	node.OnConnect(func(client *centrifuge.Client) {
-		client.OnRPC(func(_ centrifuge.RPCEvent, cb centrifuge.RPCCallback) {
-			held.entered <- struct{}{}
-			<-held.release
-			cb(centrifuge.RPCReply{Data: []byte(`{}`)}, nil)
-		})
-		client.OnDisconnect(func(event centrifuge.DisconnectEvent) {
-			recorder.mu.Lock()
-			defer recorder.mu.Unlock()
-			recorder.closes[client.ID()] = event.Disconnect
-		})
-	})
+	held := tools.HoldRPCs(node, recorder.record)
+	t.Cleanup(held.ReleaseCalls)
 	return node, recorder, held
 }
 
-// connectHeldClient connects a client with token, then starts an RPC call which is held. It returns once the call has
-// reached the handler, so the client has an RPC in flight.
-func connectHeldClient(t *testing.T, node *centrifuge.Node, held *heldRPC, token string) *centrifuge.Client {
+// connectHeldClient connects a client with token over a test transport, then starts an RPC call which is held. It returns
+// once the call has reached the handler, so the client has an RPC in flight.
+func connectHeldClient(t *testing.T, node *centrifuge.Node, held *tools.HeldRPC, token string) *centrifuge.Client {
 	t.Helper()
-	client, closeFn, err := centrifuge.NewClient(context.Background(), node, tools.NewTestTransport())
+	client, closeFn, err := tools.ConnectHeldClient(node, tools.NewTestTransport(), held, token)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = closeFn() })
-
-	connect, err := protocol.NewJSONCommandEncoder().Encode(&protocol.Command{
-		Id:      1,
-		Connect: &protocol.ConnectRequest{Token: token},
-	})
-	require.NoError(t, err)
-	require.True(t, centrifuge.HandleReadFrame(client, bytes.NewReader(connect), 1<<20))
-
-	rpc, err := protocol.NewJSONCommandEncoder().Encode(&protocol.Command{
-		Id:  2,
-		Rpc: &protocol.RPCRequest{Method: "held"},
-	})
-	require.NoError(t, err)
-	go centrifuge.HandleReadFrame(client, bytes.NewReader(rpc), 1<<20)
-	select {
-	case <-held.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the RPC call did not reach the handler")
-	}
 	return client
 }
 
@@ -111,7 +58,7 @@ func TestRevokerSessionIndexDefersUserlessNamedClient(t *testing.T) {
 	_, closed := recorder.closeOf(client.ID())
 	require.False(t, closed, "the named connection closed while its RPC was in flight")
 
-	held.releaseCalls()
+	held.ReleaseCalls()
 	require.Equal(t, testDeferDisconnect, recorder.waitClose(t, client.ID()))
 }
 
@@ -145,7 +92,7 @@ func TestRevokerRetryLeavesDeferredClientAlone(t *testing.T) {
 	_, userClosed := recorder.closeOf(userClient.ID())
 	require.False(t, userClosed, "the user retry closed the deferred connection")
 
-	held.releaseCalls()
+	held.ReleaseCalls()
 	require.Equal(t, testDeferDisconnect, recorder.waitClose(t, client.ID()))
 	require.Equal(t, testDeferDisconnect, recorder.waitClose(t, userClient.ID()))
 }
@@ -169,7 +116,7 @@ func TestSweepLeavesDeferredClientAlone(t *testing.T) {
 	_, closed := recorder.closeOf(client.ID())
 	require.False(t, closed, "the sweep closed the deferred connection")
 
-	held.releaseCalls()
+	held.ReleaseCalls()
 	require.Equal(t, testDeferDisconnect, recorder.waitClose(t, client.ID()))
 }
 

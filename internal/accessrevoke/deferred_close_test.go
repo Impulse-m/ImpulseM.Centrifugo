@@ -161,23 +161,25 @@ func TestQueueBeginAfterDeferralKeepsReplyBeforeClose(t *testing.T) {
 }
 
 func TestRevokerRevokeSessionDefersOnlyNamedClient(t *testing.T) {
-	node := newRevokeTestNode(t)
-	recorder := newCloseRecorder(node)
+	node, recorder, held := newHeldRPCNode(t)
 	store := NewStore(time.Minute)
 	revoker := newTestRevoker(t, node, store)
 
-	connectTestClient(t, node, "user-1|"+testUUID+"|0|100")
-	connectTestClient(t, node, "user-1|"+testUUID+"|0|100")
+	named := connectHeldClient(t, node, held, "user-1|"+testUUID+"|0|100")
+	other := connectTestClient(t, node, "user-1|"+testUUID+"|0|100")
 	waitConnections(t, node, "user-1", 2)
 	matching := clientsOf(t, node, "user-1", testUUID)
 	require.Len(t, matching, 2)
 
-	// Without a request in flight the named close starts at once, so both connections close with the same disconnect.
-	// The ordering of the reply is pinned by the server tests with an RPC proxy.
 	disconnect := &Disconnect{Code: 4001, Reason: "session revoked"}
-	require.NoError(t, revoker.revokeSession("user-1", testUUID, 0, 0, disconnect, matching[0].ID()))
-	require.Equal(t, testDeferDisconnect, recorder.waitClose(t, matching[0].ID()))
-	require.Equal(t, testDeferDisconnect, recorder.waitClose(t, matching[1].ID()))
+	require.NoError(t, revoker.revokeSession("user-1", testUUID, 0, 0, disconnect, named.ID()))
+	require.True(t, named.Closing())
+	_, closed := recorder.closeOf(named.ID())
+	require.False(t, closed, "the named connection closed while its RPC was in flight")
+
+	held.ReleaseCalls()
+	require.Equal(t, testDeferDisconnect, recorder.waitClose(t, named.ID()))
+	require.Equal(t, testDeferDisconnect, recorder.waitClose(t, other.ID()))
 }
 
 func TestRevokerRevokeSessionUnknownDeferClientChangesNothing(t *testing.T) {
@@ -197,96 +199,45 @@ func TestRevokerRevokeSessionUnknownDeferClientChangesNothing(t *testing.T) {
 }
 
 func TestRevokerInvalidateUserDefersNamedClient(t *testing.T) {
-	node := newRevokeTestNode(t)
-	recorder := newCloseRecorder(node)
+	node, recorder, held := newHeldRPCNode(t)
 	store := NewStore(time.Minute)
 	revoker := newTestRevoker(t, node, store)
 
-	connectTestClient(t, node, "user-1|"+testUUID+"|0|100")
-	connectTestClient(t, node, "user-1|"+testOtherUUID+"|0|100")
+	named := connectHeldClient(t, node, held, "user-1|"+testUUID+"|0|100")
+	other := connectTestClient(t, node, "user-1|"+testOtherUUID+"|0|100")
 	waitConnections(t, node, "user-1", 2)
-	clients := node.Hub().UserConnections("user-1")
-	var named string
-	for id := range clients {
-		named = id
-	}
 
-	require.NoError(t, revoker.invalidateUser("user-1", 5, 0, 0, 0, named))
-	require.Equal(t, centrifuge.DisconnectExpired, recorder.waitClose(t, named))
-	for id := range clients {
-		require.Equal(t, centrifuge.DisconnectExpired, recorder.waitClose(t, id))
-	}
+	require.NoError(t, revoker.invalidateUser("user-1", 5, 0, 0, 0, named.ID()))
+	require.True(t, named.Closing())
+	_, closed := recorder.closeOf(named.ID())
+	require.False(t, closed, "the named connection closed while its RPC was in flight")
+
+	held.ReleaseCalls()
+	require.Equal(t, centrifuge.DisconnectExpired, recorder.waitClose(t, named.ID()))
+	require.Equal(t, centrifuge.DisconnectExpired, recorder.waitClose(t, other.ID()))
 }
 
 func TestApplyKeepsDeferClient(t *testing.T) {
-	node := newRevokeTestNode(t)
-	recorder := newCloseRecorder(node)
+	node, recorder, held := newHeldRPCNode(t)
 	store := NewStore(time.Minute)
 	revoker := newTestRevoker(t, node, store)
 
-	connectTestClient(t, node, "user-1|"+testUUID+"|0|100")
+	named := connectHeldClient(t, node, held, "user-1|"+testUUID+"|0|100")
 	waitConnections(t, node, "user-1", 1)
-	matching := clientsOf(t, node, "user-1", testUUID)
-	require.Len(t, matching, 1)
 
 	require.NoError(t, revoker.Apply(Notification{
 		Kind:        KindRevokeToken,
 		User:        "user-1",
 		Session:     testUUID,
 		Disconnect:  &Disconnect{Code: 4001, Reason: "session revoked"},
-		DeferClient: matching[0].ID(),
+		DeferClient: named.ID(),
 	}))
-	require.Equal(t, testDeferDisconnect, recorder.waitClose(t, matching[0].ID()))
-}
+	require.True(t, named.Closing())
+	_, closed := recorder.closeOf(named.ID())
+	require.False(t, closed, "the named connection closed while its RPC was in flight")
 
-func TestResolveKeepsDeferClient(t *testing.T) {
-	now := time.Unix(1000, 0)
-
-	revoke, err := Resolve(Operation{Kind: KindRevokeToken, Session: testUUID, DeferClient: "client-1"}, now, time.Minute)
-	require.NoError(t, err)
-	require.Equal(t, "client-1", revoke.DeferClient)
-
-	invalidate, err := Resolve(Operation{Kind: KindInvalidateUserTokens, User: "user-1", DeferClient: "client-1"}, now, time.Minute)
-	require.NoError(t, err)
-	require.Equal(t, "client-1", invalidate.DeferClient)
-}
-
-func TestNotificationDeferClientRoundTrip(t *testing.T) {
-	notification := Notification{
-		Kind:        KindRevokeToken,
-		User:        "user-1",
-		Session:     testUUID,
-		ExpireAt:    2000,
-		Disconnect:  &Disconnect{Code: 4001, Reason: "r"},
-		DeferClient: "client-1",
-	}
-	data, err := EncodeNotification(notification)
-	require.NoError(t, err)
-	require.Contains(t, string(data), `"defer_client":"client-1"`)
-
-	decoded, err := DecodeNotification(data)
-	require.NoError(t, err)
-	require.Equal(t, notification, decoded)
-}
-
-func TestNotificationWithoutDeferClientOmitsField(t *testing.T) {
-	data, err := EncodeNotification(Notification{Kind: KindRevokeToken, Session: testUUID})
-	require.NoError(t, err)
-	require.NotContains(t, string(data), "defer_client")
-}
-
-func TestNotificationOldPayloadHasNoDeferClient(t *testing.T) {
-	payload := []byte(`{"kind":"revoke_token","session":"` + testUUID + `","expire_at":2000,"disconnect":{"code":4001,"reason":"r"}}`)
-
-	decoded, err := DecodeNotification(payload)
-	require.NoError(t, err)
-	require.Empty(t, decoded.DeferClient)
-	require.Equal(t, Notification{
-		Kind:       KindRevokeToken,
-		Session:    testUUID,
-		ExpireAt:   2000,
-		Disconnect: &Disconnect{Code: 4001, Reason: "r"},
-	}, decoded)
+	held.ReleaseCalls()
+	require.Equal(t, testDeferDisconnect, recorder.waitClose(t, named.ID()))
 }
 
 func TestDecodeOperationRevokeTokenKeepsDeferClient(t *testing.T) {
@@ -314,12 +265,4 @@ func TestDecodeOperationInvalidateUserTokensKeepsDeferClient(t *testing.T) {
 	operation, err := decodeOperation(KindInvalidateUserTokens, body)
 	require.NoError(t, err)
 	require.Equal(t, "client-1", operation.DeferClient)
-}
-
-func TestSanitizeRevokeTokenBodyKeepsDeferClient(t *testing.T) {
-	body := []byte(`{"uid":"` + testUUID + `","defer_client":"client-1","disconnect":{"code":100}}`)
-
-	sanitized := SanitizeRevokeTokenBody(body)
-	require.Contains(t, string(sanitized), `"defer_client":"client-1"`)
-	require.NotContains(t, string(sanitized), "disconnect")
 }

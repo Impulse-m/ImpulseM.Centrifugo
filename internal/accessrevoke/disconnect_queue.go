@@ -10,10 +10,6 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// disconnectTerminalCode is the lowest code of a terminal disconnect, which tells the client not to reconnect. A
-// queued disconnect is replaced by a terminal one, so a terminal disconnect is never lost to a reconnectable one.
-const disconnectTerminalCode uint32 = 4500
-
 // Connection is a local client connection which can be disconnected and indexed by its ID. Satisfied by
 // *centrifuge.Client. BeginDisconnect starts the close and Closing reports whether a close has begun, so the queue never
 // disconnects a connection twice and never spends a rate token on one which is closing already. DeferDisconnect closes
@@ -271,7 +267,8 @@ func (q *DisconnectQueue) takeRetryLocked() (retryKey, func(retryKey), bool) {
 	return retryKey{}, nil, false
 }
 
-// isTerminal reports whether the disconnect is in the terminal range, so the client must not reconnect.
+// isTerminal reports whether the disconnect is in the terminal range, so the client must not reconnect. A queued
+// disconnect is replaced by a terminal one, so a terminal disconnect is never lost to a reconnectable one.
 func isTerminal(disconnect centrifuge.Disconnect) bool {
-	return disconnect.Code >= disconnectTerminalCode
+	return disconnect.IsTerminal()
 }

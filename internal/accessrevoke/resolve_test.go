@@ -143,3 +143,15 @@ func TestResolveUnknownKind(t *testing.T) {
 	_, err := Resolve(Operation{Kind: "nope"}, resolveNow, resolveTTL)
 	require.ErrorIs(t, err, ErrUnknownKind)
 }
+
+func TestResolveKeepsDeferClient(t *testing.T) {
+	now := time.Unix(1000, 0)
+
+	revoke, err := Resolve(Operation{Kind: KindRevokeToken, Session: testUUID, DeferClient: "client-1"}, now, time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, "client-1", revoke.DeferClient)
+
+	invalidate, err := Resolve(Operation{Kind: KindInvalidateUserTokens, User: "user-1", DeferClient: "client-1"}, now, time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, "client-1", invalidate.DeferClient)
+}

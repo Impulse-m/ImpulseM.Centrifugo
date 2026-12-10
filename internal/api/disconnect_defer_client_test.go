@@ -1,9 +1,7 @@
 package api
 
 import (
-	"bytes"
 	"context"
-	"sync"
 	"testing"
 	"time"
 
@@ -12,57 +10,8 @@ import (
 	"github.com/centrifugal/centrifugo/v6/internal/tools"
 
 	"github.com/centrifugal/centrifuge"
-	"github.com/centrifugal/protocol"
 	"github.com/stretchr/testify/require"
 )
-
-// replyTransport is a test transport which counts the replies written to the connection, and the replies written before
-// the close. A reply is a frame of the connect or of an RPC; the close is the disconnect.
-type replyTransport struct {
-	*tools.TestTransport
-	mu             sync.Mutex
-	replies        int
-	closed         bool
-	repliesAtClose int
-}
-
-// Write implements the transport write.
-func (t *replyTransport) Write(message []byte) error {
-	return t.WriteMany(message)
-}
-
-// WriteMany implements the transport write of several messages, and counts the replies they carry.
-func (t *replyTransport) WriteMany(messages ...[]byte) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for _, message := range messages {
-		decoder := protocol.NewJSONReplyDecoder(message)
-		for {
-			_, err := decoder.Decode()
-			if err != nil {
-				break
-			}
-			t.replies++
-		}
-	}
-	return nil
-}
-
-// Close implements the transport close, and records the replies written before it.
-func (t *replyTransport) Close(disconnect centrifuge.Disconnect) error {
-	t.mu.Lock()
-	t.closed = true
-	t.repliesAtClose = t.replies
-	t.mu.Unlock()
-	return t.TestTransport.Close(disconnect)
-}
-
-// state returns whether the connection is closed and the number of replies written before its close.
-func (t *replyTransport) state() (bool, int) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.closed, t.repliesAtClose
-}
 
 func TestValidateDisconnectDeferClient(t *testing.T) {
 	tests := []struct {
@@ -147,50 +96,15 @@ func TestDisconnectDeferClientRepliesBeforeClose(t *testing.T) {
 		return centrifuge.ConnectReply{Credentials: &centrifuge.Credentials{UserID: "user-1"}}, nil
 	})
 
-	entered := make(chan struct{}, 1)
-	release := make(chan struct{})
-	var releaseOnce sync.Once
-	releaseCall := func() {
-		releaseOnce.Do(func() {
-			close(release)
-		})
-	}
-	t.Cleanup(releaseCall)
 	closes := make(chan centrifuge.Disconnect, 4)
-	node.OnConnect(func(client *centrifuge.Client) {
-		client.OnRPC(func(_ centrifuge.RPCEvent, cb centrifuge.RPCCallback) {
-			entered <- struct{}{}
-			<-release
-			cb(centrifuge.RPCReply{Data: []byte(`{}`)}, nil)
-		})
-		client.OnDisconnect(func(event centrifuge.DisconnectEvent) {
-			closes <- event.Disconnect
-		})
+	held := tools.HoldRPCs(node, func(_ *centrifuge.Client, disconnect centrifuge.Disconnect) {
+		closes <- disconnect
 	})
-
-	transport := &replyTransport{TestTransport: tools.NewTestTransport()}
-	client, closeFn, err := centrifuge.NewClient(context.Background(), node, transport)
+	t.Cleanup(held.ReleaseCalls)
+	transport := tools.NewReplyCountingTransport()
+	client, closeFn, err := tools.ConnectHeldClient(node, transport, held, "token")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = closeFn() })
-
-	connect, err := protocol.NewJSONCommandEncoder().Encode(&protocol.Command{
-		Id:      1,
-		Connect: &protocol.ConnectRequest{Token: "token"},
-	})
-	require.NoError(t, err)
-	require.True(t, centrifuge.HandleReadFrame(client, bytes.NewReader(connect), 1<<20))
-
-	rpc, err := protocol.NewJSONCommandEncoder().Encode(&protocol.Command{
-		Id:  2,
-		Rpc: &protocol.RPCRequest{Method: "logout"},
-	})
-	require.NoError(t, err)
-	go centrifuge.HandleReadFrame(client, bytes.NewReader(rpc), 1<<20)
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the RPC call did not reach the handler")
-	}
 
 	cfgContainer, err := config.NewContainer(config.DefaultConfig())
 	require.NoError(t, err)
@@ -204,10 +118,10 @@ func TestDisconnectDeferClientRepliesBeforeClose(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return client.Closing()
 	}, 5*time.Second, 5*time.Millisecond)
-	closed, _ := transport.state()
+	closed, _ := transport.State()
 	require.False(t, closed, "the connection closed while its RPC was in flight")
 
-	releaseCall()
+	held.ReleaseCalls()
 	select {
 	case disconnect := <-closes:
 		require.Equal(t, centrifuge.Disconnect{Code: 4500, Reason: "logged out"}, disconnect)
@@ -215,9 +129,9 @@ func TestDisconnectDeferClientRepliesBeforeClose(t *testing.T) {
 		t.Fatal("the connection did not close after its RPC replied")
 	}
 	require.Eventually(t, func() bool {
-		closed, _ = transport.state()
+		closed, _ = transport.State()
 		return closed
 	}, 5*time.Second, 5*time.Millisecond)
-	_, repliesAtClose := transport.state()
+	_, repliesAtClose := transport.State()
 	require.Equal(t, 2, repliesAtClose, "the connect reply and the RPC reply must be written before the close")
 }

@@ -159,7 +159,7 @@ func TestKafkaSourceRevokeTokenDeferClientReachesRevoker(t *testing.T) {
 	_, closed := recorder.closeOf(client.ID())
 	require.False(t, closed, "the named connection closed while its RPC was in flight")
 
-	held.releaseCalls()
+	held.ReleaseCalls()
 	require.Equal(t, testDeferDisconnect, recorder.waitClose(t, client.ID()))
 }
 

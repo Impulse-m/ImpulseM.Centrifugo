@@ -39,7 +39,7 @@ The command applies as it does without the field: the revocation is stored, and 
 * A matching command without the field closes the connection through the normal path. That close may happen before the reply.
 * With one `revoke_token` per session, only the command for the caller's session needs the field.
 * A command which the dedicated access revoke Kafka source skips on the owning node (disabled, stale or invalid) closes nothing there, as before.
-* Use a disconnect code in 4000-4999. Codes 4500 and above tell the client not to reconnect.
+* Use a disconnect code in 4000-4999. The terminal codes, which tell the client not to reconnect, are 3500-3999 and 4500-4999.
 
 ## Bounds
 
@@ -92,9 +92,10 @@ In both cases the client gets today's behaviour, and no connection is left open.
 
 ## Cost
 
-* Per RPC: one compare-and-swap and one atomic add.
-* Per connection which runs an RPC: one 16-byte allocation, plus the 48-byte connection extension if the connection has none yet.
-* No timer, goroutine, sweep or broadcast is added.
+* Per RPC: the count of RPCs in flight lives in 4 bytes of padding of the connection struct, so the RPC path costs no memory and no allocation.
+* Per deferred connection: the pending disconnect is stored in the connection's extension state, which is allocated if the connection has none yet.
+* The close runs in its own goroutine, as every Disconnect does.
+* No timer, sweep or broadcast is added.
 
 ## Example: log out
 

@@ -122,3 +122,41 @@ func TestNotifierNotifyDeliversToHandler(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, Notification{Kind: KindUnblockUser, User: "user"}, notification)
 }
+
+func TestNotificationDeferClientRoundTrip(t *testing.T) {
+	notification := Notification{
+		Kind:        KindRevokeToken,
+		User:        "user-1",
+		Session:     testUUID,
+		ExpireAt:    2000,
+		Disconnect:  &Disconnect{Code: 4001, Reason: "r"},
+		DeferClient: "client-1",
+	}
+	data, err := EncodeNotification(notification)
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"defer_client":"client-1"`)
+
+	decoded, err := DecodeNotification(data)
+	require.NoError(t, err)
+	require.Equal(t, notification, decoded)
+}
+
+func TestNotificationWithoutDeferClientOmitsField(t *testing.T) {
+	data, err := EncodeNotification(Notification{Kind: KindRevokeToken, Session: testUUID})
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "defer_client")
+}
+
+func TestNotificationOldPayloadHasNoDeferClient(t *testing.T) {
+	payload := []byte(`{"kind":"revoke_token","session":"` + testUUID + `","expire_at":2000,"disconnect":{"code":4001,"reason":"r"}}`)
+
+	decoded, err := DecodeNotification(payload)
+	require.NoError(t, err)
+	require.Empty(t, decoded.DeferClient)
+	require.Equal(t, Notification{
+		Kind:       KindRevokeToken,
+		Session:    testUUID,
+		ExpireAt:   2000,
+		Disconnect: &Disconnect{Code: 4001, Reason: "r"},
+	}, decoded)
+}

@@ -4,12 +4,8 @@ import (
 	"slices"
 
 	. "github.com/centrifugal/centrifugo/v6/internal/apiproto"
-)
 
-// Codes of a disconnect whose close skips the flush of the write queue, so a reply queued before it would be lost.
-const (
-	disconnectCodeConnectionClosed uint32 = 3000
-	disconnectCodeSlow             uint32 = 3008
+	"github.com/centrifugal/centrifuge"
 )
 
 // validateDisconnectDeferClient returns a bad request error when defer_client is combined with a disconnect which can
@@ -26,7 +22,8 @@ func validateDisconnectDeferClient(cmd *DisconnectRequest) *Error {
 	if slices.Contains(cmd.Whitelist, cmd.DeferClient) {
 		return ErrorBadRequest
 	}
-	if cmd.Disconnect != nil && (cmd.Disconnect.Code == disconnectCodeConnectionClosed || cmd.Disconnect.Code == disconnectCodeSlow) {
+	// The close of these two codes skips the flush of the write queue, so a reply queued before it would be lost.
+	if cmd.Disconnect != nil && (cmd.Disconnect.Code == centrifuge.DisconnectConnectionClosed.Code || cmd.Disconnect.Code == centrifuge.DisconnectSlow.Code) {
 		return ErrorBadRequest
 	}
 	// The executor does not forward all_users and label_filter to the node, so the named connection would not be matched.

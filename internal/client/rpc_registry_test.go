@@ -270,7 +270,7 @@ func TestRPCRegistryAuthorizationFollowsConnectionToken(t *testing.T) {
 		Headers:  map[string]string{"x-example-init": "init"},
 	}, nil, false)
 	require.NoError(t, err)
-	require.Equal(t, connectToken, connectReplyIdentity(t, reply).token)
+	require.Equal(t, "Bearer "+connectToken, connectReplyIdentity(t, reply).bearer)
 	require.Equal(t, "init", connectionEmulatedHeader(t, reply.Context, "x-example-init"))
 
 	// The connection context carries the connect-time headers, as it does for a real client.
@@ -290,7 +290,7 @@ func TestRPCRegistryAuthorizationFollowsConnectionToken(t *testing.T) {
 	refreshToken := getConnTokenHS("42", time.Now().Add(time.Hour).Unix())
 	_, _, err = h.OnRefresh(client, centrifuge.RefreshEvent{Token: refreshToken}, nil)
 	require.NoError(t, err)
-	require.Equal(t, refreshToken, connStateOf(client).identity.Load().token)
+	require.Equal(t, "Bearer "+refreshToken, connStateOf(client).identity.Load().bearer)
 }
 
 // connectionEmulatedHeader returns a connect-time header kept in the connection context.

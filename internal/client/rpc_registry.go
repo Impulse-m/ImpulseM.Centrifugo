@@ -113,9 +113,11 @@ func (h *Handler) callRPCRegistry(
 		sizeErr := registryError(cfg.Errors.RequestTooLarge)
 		return centrifuge.RPCReply{}, registryMethodFailure(m, metrics.RPCRegistryResultError, sizeErr)
 	}
+	// The credential the method forwards is chosen once, see registryCaller.authorization.
+	authorization := caller.authorization(m)
 	// A token which has expired is not forwarded: the call is not executed, and the client sends it again after its
-	// refresh, with the same msg_id.
-	if cfg.RefuseExpiredTokens && m.AuthClass != rpcregistry.AuthClassAnonymous && caller.token != "" && rebindExpired(caller.exp) {
+	// refresh, with the same msg_id. The identity carries the exp of the token, so it is refused the same way.
+	if cfg.RefuseExpiredTokens && m.AuthClass != rpcregistry.AuthClassAnonymous && authorization != "" && rebindExpired(caller.exp) {
 		expired := registryRetryError(cfg.Errors.TokenExpired, true, rpcRetryLater)
 		m.Metrics.ExpiredRefusal(m.Name)
 		return centrifuge.RPCReply{}, registryFailure(m.Name, metrics.RPCRegistryResultExpired, expired)
@@ -135,25 +137,22 @@ func (h *Handler) callRPCRegistry(
 		m.Metrics.IncRetransmit()
 	}
 	if track != nil && e.Call.MsgID != 0 {
-		return h.callRPCTracked(c, e, m, cfg, caller.token, track, bound)
+		return h.callRPCTracked(c, e, m, cfg, authorization, track, bound)
 	}
-	return h.invokeRPCRegistry(c.Context(), c, e, m, cfg, caller.token, bound)
+	return h.invokeRPCRegistry(c.Context(), c, e, m, cfg, authorization, bound)
 }
 
 // invokeRPCRegistry calls the gRPC target of m for the client, on ctx, and maps a failure to the error the client
-// receives. The context of the call is the client context, unless a tracked call gave its own. bound is the response
-// bound of the call, see Method.ResponseBound.
-func (h *Handler) invokeRPCRegistry(ctx context.Context, c Client, e centrifuge.RPCEvent, m *rpcregistry.Method, cfg configtypes.RPCRegistry, connToken string, bound int) (centrifuge.RPCReply, error) {
-	var token string
-	if m.AuthClass != rpcregistry.AuthClassAnonymous {
-		token = connToken
-	}
+// receives. The context of the call is the client context, unless a tracked call gave its own. authorization is the
+// authorization header of the call, see registryCaller.authorization, and bound is the response bound of the call, see
+// Method.ResponseBound.
+func (h *Handler) invokeRPCRegistry(ctx context.Context, c Client, e centrifuge.RPCEvent, m *rpcregistry.Method, cfg configtypes.RPCRegistry, authorization string, bound int) (centrifuge.RPCReply, error) {
 	started := time.Now()
 	m.Target.Metrics.IncInflight()
 	defer m.Target.Metrics.DecInflight()
 	data, trailers, err := proxy.CallRegistryMethod(ctx, m, proxy.RegistryCall{
 		ClientID:         c.ID(),
-		Token:            token,
+		Authorization:    authorization,
 		Data:             e.Data,
 		Headers:          e.Call.Headers,
 		MsgID:            e.Call.MsgID,
@@ -251,17 +250,18 @@ func registryErrorValue(e configtypes.RPCRegistryError) *centrifuge.Error {
 }
 
 // registryCaller is the identity a connection calls the registry with. It is read once for a call, from the record of the
-// connection, so the token, the class and the dedup scope of the call are those of one identity. exp is the JWT exp of
-// the token, zero when the token has none.
+// connection, so the credentials, the class and the dedup scope of the call are those of one identity. bearer and
+// registryIdentity are the stored header values of the connection, see connIdentity. exp is the JWT exp of the token,
+// zero when the token has none. recorded is false for a connection without a record, whose token identity is the one
+// Core holds: Core's identity is read only when the dedup scope needs it, see rpcTrackCall.
 type registryCaller struct {
-	token    string
-	class    rpcregistry.AuthClass
-	userID   string
-	identity centrifuge.TokenIdentity
-	// recorded is false for a connection without a record, whose token identity is the one Core holds. Core's identity is
-	// read only when the dedup scope needs it, see rpcTrackCall.
-	recorded bool
-	exp      int64
+	bearer           string
+	registryIdentity *string
+	class            rpcregistry.AuthClass
+	userID           string
+	identity         centrifuge.TokenIdentity
+	recorded         bool
+	exp              int64
 }
 
 // registryConnection reads the identity a connection calls the registry with, and its effective auth class under claim,
@@ -276,13 +276,30 @@ func registryConnection(c rebindableClient, claim string) registryCaller {
 	}
 	id := rec.identity.Load()
 	return registryCaller{
-		token:    id.token,
-		exp:      id.exp,
-		class:    effectiveClass(id, claim, c.UserID()),
-		userID:   id.tokenUser,
-		identity: id.identity,
-		recorded: true,
+		bearer:           id.bearer,
+		registryIdentity: id.registryIdentity,
+		exp:              id.exp,
+		class:            effectiveClass(id, claim, c.UserID()),
+		userID:           id.tokenUser,
+		identity:         id.identity,
+		recorded:         true,
 	}
+}
+
+// authorization returns the authorization header value a call of m forwards, as the connection stores it. It is empty
+// for an anonymous method. The identity credential is empty when no identity is kept, and the bearer credential when no
+// token is kept.
+func (caller registryCaller) authorization(m *rpcregistry.Method) string {
+	if m.AuthClass == rpcregistry.AuthClassAnonymous {
+		return ""
+	}
+	if m.Credential == rpcregistry.CredentialIdentity {
+		if caller.registryIdentity == nil {
+			return ""
+		}
+		return *caller.registryIdentity
+	}
+	return caller.bearer
 }
 
 // authClassName returns the name of the auth class reported to the client. It is empty when the registry is

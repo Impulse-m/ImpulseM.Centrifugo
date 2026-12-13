@@ -29,19 +29,19 @@ func TestNextIdentityAccountRule(t *testing.T) {
 	logout := jwtverify.ConnectToken{Session: session}
 	other := jwtverify.ConnectToken{UserID: "43", Session: session}
 
-	first := nextIdentity(nil, originToken, rpcregistry.AuthClassAuthenticated, "", "", connect)
+	first := nextIdentity(nil, originToken, rpcregistry.AuthClassAuthenticated, "", "", nil, connect)
 	require.Equal(t, "42", first.account)
 	require.Equal(t, "42", first.tokenUser)
 
-	afterLogout := nextIdentity(first, originToken, rpcregistry.AuthClassAnonymous, "", "", logout)
+	afterLogout := nextIdentity(first, originToken, rpcregistry.AuthClassAnonymous, "", "", nil, logout)
 	require.Equal(t, "42", afterLogout.account, "a logout keeps the account")
 	require.Empty(t, afterLogout.tokenUser)
 
-	afterOther := nextIdentity(afterLogout, originToken, rpcregistry.AuthClassAuthenticated, "", "", other)
+	afterOther := nextIdentity(afterLogout, originToken, rpcregistry.AuthClassAuthenticated, "", "", nil, other)
 	require.Equal(t, "43", afterOther.account, "a token with a user is the account it gives; the check refuses the change first")
 
-	proxy := nextIdentity(nil, originProxy, 0, "", "", jwtverify.ConnectToken{UserID: "42"})
-	renewed := nextIdentity(proxy, originToken, rpcregistry.AuthClassAuthenticated, "", "", connect)
+	proxy := nextIdentity(nil, originProxy, 0, "", "", nil, jwtverify.ConnectToken{UserID: "42"})
+	renewed := nextIdentity(proxy, originToken, rpcregistry.AuthClassAuthenticated, "", "", nil, connect)
 	require.Equal(t, originProxy, renewed.origin, "the origin never changes")
 	require.Equal(t, rpcregistry.AuthClass(0), proxy.class, "a proxy connection has no class of its own")
 }

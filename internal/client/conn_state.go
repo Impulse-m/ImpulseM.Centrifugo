@@ -48,17 +48,21 @@ type connState struct {
 }
 
 // connIdentity is the identity of a connection: what its token proves and the user it is bound to. It is immutable
-// once stored. Every path which gives a connection an identity builds one with nextIdentity. exp is the JWT exp of the
-// kept token, zero without a kept token or without exp.
+// once stored. Every path which gives a connection an identity builds one with nextIdentity. bearer is the stored
+// authorization header value of the kept token, "Bearer <token>", empty when no token is kept. registryIdentity is the
+// stored authorization header value of the identity credential, nil when none is kept. A call forwards either one as
+// it is, so it neither concatenates nor copies the credential. exp is the JWT exp of the kept token or identity, zero
+// without one or without exp.
 type connIdentity struct {
-	origin    connOrigin
-	class     rpcregistry.AuthClass
-	claim     string
-	token     string
-	tokenUser string
-	account   string
-	identity  centrifuge.TokenIdentity
-	exp       int64
+	origin           connOrigin
+	class            rpcregistry.AuthClass
+	claim            string
+	bearer           string
+	registryIdentity *string
+	tokenUser        string
+	account          string
+	identity         centrifuge.TokenIdentity
+	exp              int64
 }
 
 // connOrigin tells how a connection was made. It never changes.
@@ -149,15 +153,6 @@ func (h *Handler) storeNeedsConnState(userID string, identity centrifuge.TokenId
 	return h.accessStore != nil && userID == "" && identity.Session != ([16]byte{})
 }
 
-// keptToken returns the token a connection keeps for the RPC method registry. The token is kept only when the registry
-// is enabled, as nothing else reads it.
-func (h *Handler) keptToken(token string) string {
-	if h.rpcRegistry.Enabled() {
-		return token
-	}
-	return ""
-}
-
 // replyIdentityOn reports whether the connect and refresh replies carry the user and the auth class of the connection.
 // Only the features which act on the identity turn it on, so the replies of a default connection stay as upstream
 // sends them. Each of these features also has a record, see needsConnState.
@@ -211,7 +206,8 @@ func connectOriginOf(token string, proxied bool) connOrigin {
 
 // connectRecord puts the record of a connecting client into storage, when needsConnState asks for one, and returns it.
 // The origin token takes its identity from verified, the connect token. The origin proxy takes its user from credentials
-// and has no token.
+// and has no token. The identity is signed before the record is built, so a signing error returns it and stores
+// nothing.
 func (h *Handler) connectRecord(
 	cfg *config.Config,
 	storage map[string]any,
@@ -219,7 +215,7 @@ func (h *Handler) connectRecord(
 	token string,
 	verified jwtverify.ConnectToken,
 	credentials *centrifuge.Credentials,
-) *connState {
+) (*connState, error) {
 	var userID string
 	var identity centrifuge.TokenIdentity
 	if credentials != nil {
@@ -227,11 +223,7 @@ func (h *Handler) connectRecord(
 		identity = credentials.TokenIdentity
 	}
 	if !h.needsConnState(cfg, userID, identity) {
-		return nil
-	}
-	rec := &connState{}
-	if h.clientLimiter != nil {
-		rec.limits = h.clientLimiter.NewConnState()
+		return nil, nil
 	}
 	var class rpcregistry.AuthClass
 	var claim string
@@ -244,9 +236,17 @@ func (h *Handler) connectRecord(
 			verified.UserID = credentials.UserID
 		}
 	}
-	rec.identity.Store(nextIdentity(nil, origin, class, claim, h.keptToken(token), verified))
+	kept, registryIdentity, err := h.keptCredentials(token, verified, class, claim)
+	if err != nil {
+		return nil, err
+	}
+	rec := &connState{}
+	if h.clientLimiter != nil {
+		rec.limits = h.clientLimiter.NewConnState()
+	}
+	rec.identity.Store(nextIdentity(nil, origin, class, claim, kept, registryIdentity, verified))
 	storage[storageKeyConnState] = rec
-	return rec
+	return rec, nil
 }
 
 // adoptConnState moves the record of a connecting client from its storage into its ext state. Core applied the storage
@@ -270,25 +270,28 @@ func adoptConnState(client *centrifuge.Client) *connState {
 
 // nextIdentity builds the identity of a connection from the token it holds now. prev is nil at connect. The account is
 // the user of the token when it has one, else the account held before, so a logout keeps the account and a later token
-// of another user is refused by the account check. The origin never changes.
+// of another user is refused by the account check. The origin never changes. bearer and registryIdentity are the stored
+// header values keptCredentials returns. The exp is the token's exp when either one is kept.
 func nextIdentity(
 	prev *connIdentity,
 	origin connOrigin,
 	class rpcregistry.AuthClass,
 	claim string,
-	token string,
+	bearer string,
+	registryIdentity *string,
 	verified jwtverify.ConnectToken,
 ) *connIdentity {
 	next := &connIdentity{
-		origin:    origin,
-		class:     class,
-		claim:     claim,
-		token:     token,
-		tokenUser: verified.UserID,
-		account:   verified.UserID,
-		identity:  tokenIdentityOf(verified),
+		origin:           origin,
+		class:            class,
+		claim:            claim,
+		bearer:           bearer,
+		registryIdentity: registryIdentity,
+		tokenUser:        verified.UserID,
+		account:          verified.UserID,
+		identity:         tokenIdentityOf(verified),
 	}
-	if token != "" {
+	if bearer != "" || registryIdentity != nil {
 		next.exp = verified.TokenExp
 	}
 	if prev != nil {

@@ -157,9 +157,9 @@ func TestRegistryCallMetadataLaterSourcesWin(t *testing.T) {
 		"x-example-shared": "connect",
 	})
 	_, _, err := CallRegistryMethod(ctx, r.Lookup("users.get"), RegistryCall{
-		ClientID: "client-1",
-		Token:    "token-1",
-		Data:     []byte("payload"),
+		ClientID:      "client-1",
+		Authorization: "Bearer token-1",
+		Data:          []byte("payload"),
 		Headers: map[string]string{
 			"x-example-export": "export",
 			"x-example-secret": "not-listed",
@@ -187,8 +187,8 @@ func TestRegistryCallMetadataOmitsMsgIDAndAuthorization(t *testing.T) {
 
 	// An anonymous method never gets the token, even on a connection which has one.
 	_, _, err := CallRegistryMethod(context.Background(), r.Lookup("system.config"), RegistryCall{
-		ClientID: "client-1",
-		Token:    "token-1",
+		ClientID:      "client-1",
+		Authorization: "Bearer token-1",
 	})
 	require.NoError(t, err)
 
@@ -243,9 +243,9 @@ func TestRegistryRequestMetadataServerValuesWinOverListedReservedHeaders(t *test
 		Headers:    []string{"authorization", "x-centrifugo-client", "x-centrifugo-msg-id"},
 	}
 	md := registryRequestMetadata(context.Background(), m, RegistryCall{
-		ClientID: "real-client",
-		Token:    "good",
-		MsgID:    9,
+		ClientID:      "real-client",
+		Authorization: "Bearer good",
+		MsgID:         9,
 		Headers: map[string]string{
 			"authorization":       "client-value",
 			"x-centrifugo-client": "client-value",

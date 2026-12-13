@@ -27,6 +27,7 @@ import (
 	"github.com/centrifugal/centrifugo/v6/internal/notify"
 	"github.com/centrifugal/centrifugo/v6/internal/proxy"
 	"github.com/centrifugal/centrifugo/v6/internal/push"
+	"github.com/centrifugal/centrifugo/v6/internal/rpcidentity"
 	"github.com/centrifugal/centrifugo/v6/internal/rpcregistry"
 	"github.com/centrifugal/centrifugo/v6/internal/service"
 	"github.com/centrifugal/centrifugo/v6/internal/survey"
@@ -502,6 +503,7 @@ func (a *App) setupHandlers() error {
 	}
 	confighelpers.SetRevokeClaims(&verifierConfig, cfg.TokenRevoke, cfg.UserTokensInvalidate)
 	confighelpers.SetAuthClassClaim(&verifierConfig, cfg.RPC.Registry)
+	confighelpers.SetIdentityClaims(&verifierConfig, cfg.RPC.Registry)
 	confighelpers.SetIgnoreSubscriptionClaims(&verifierConfig, cfg.Client)
 
 	a.tokenVerifier, err = jwtverify.NewTokenVerifierJWT(verifierConfig, cfgContainer)
@@ -546,6 +548,11 @@ func (a *App) setupHandlers() error {
 	a.clientHandler = client.NewHandler(node, cfgContainer, a.tokenVerifier, a.subTokenVerifier, a.proxyMap)
 	a.clientHandler.SetAccessRevoke(a.accessRevoke.Store, a.accessRevoke.Source)
 	a.clientHandler.SetRPCRegistry(a.rpcRegistry)
+	signer, err := rpcidentity.NewSigner(cfg.RPC.Registry.Identity)
+	if err != nil {
+		return a.fatal(err, "error creating RPC registry identity signer")
+	}
+	a.clientHandler.SetRPCIdentity(signer, cfg.RPC.Registry.Identity.DropBearerTokens)
 
 	a.survey = survey.NewCaller(node)
 

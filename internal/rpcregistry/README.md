@@ -32,6 +32,7 @@ The registry lets clients call existing gRPC methods of backend services through
 * `errors.rate_limited`: the error of an RPC call which a rate limit refuses, when the method is in the registry. Default: none, so a refusal is `111` and `too many requests` with no metadata, as before. Set a `code` between `400` and `1999`, or `0` to keep the default. The error is temporary and its metadata carries `x-centrifugo-retry-after`, the wait in whole seconds, rounded up and at least `1`. It never carries `x-centrifugo-retry`, so SDKs do not resend the call on their own. The `message` is sent as configured, with no default, so set it too. The `app_type` may hold the placeholder `{retry_after}`, which each refusal replaces with the same whole seconds as `x-centrifugo-retry-after`: `QUOTA_WAIT_{retry_after}` becomes `QUOTA_WAIT_17` for a wait of 17 seconds. The placeholder must occur once, at the end of the `app_type` after an underscore, and config refuses any other place, such as `{retry_after}` alone or `QUOTA_{retry_after}_WAIT`. It is allowed only in this `app_type`, and no other error takes it. Config checks the `app_type` with the widest value of the placeholder, ten digits, and it must match `^[A-Z0-9_]{1,64}$` then, so the longest wait fits the pattern too. Config checks it only when the registry is enabled, as it checks the rest of the registry. Without the placeholder the `app_type` is sent as configured. A refusal is counted in `centrifugo_rate_limit_rejects_total` only, not in the registry `errors_total`. See Rate limits under [Exactly-once calls](#exactly-once-calls).
 * `errors.response_too_large`: the error of a reply over the response bound of its call. Unset, the reply gets `errors.request_too_large`, as before. The call ran, so the error is not temporary, carries no retry signal, and is kept as the answer of a recorded call. A grpc-go target which refuses the request with its own receive limit still gets `errors.request_too_large`, and so does a reply whose reported size equals the request size, since it is the target's refusal of the request. A target with `grpc.compression` reports a compressed size which the request size cannot match, so its oversized replies also get `errors.request_too_large`. Set `response_too_large` for a target without compression to tell the two apart.
 * `refuse_expired_tokens`: off by default. When on, a call of a method which is not anonymous is refused before it runs when the token its connection would forward has a JWT `exp` at or before the node's clock. The client gets `errors.token_expired`, a temporary error with `x-centrifugo-retry: later` whose default code is 109 and message `token expired`. The call is not executed and not recorded. The switch needs `client.refresh_lead` above zero, and is refused at start with `client.insecure` or `client.proxy.refresh.enabled`, since those never renew the token. It checks the node's clock only: a backend clock ahead of the node is covered by `client.refresh_lead`. Read per call, see [Token expiry](#token-expiry).
+* `identity`: the node-signed identity credential, a method's alternative to the forwarded token. Off until `identity.key` is set, and read at start. See [Identity credential](#identity-credential).
 * When the registry is enabled, the server advertises the RPC options capability (bit 32) in the connect reply, so SDKs can send per-call headers. Clients which do not ask for the capability are unaffected.
 
 Registry file:
@@ -119,7 +120,7 @@ Metadata sent with each call. Later sources win:
 1. static metadata of the target (`grpc.static_metadata`);
 2. connect-time headers listed in the target's `emulated_headers`;
 3. per-call headers listed in the method's `headers`;
-4. values set by Centrifugo: `authorization: Bearer <token>` for non-anonymous methods when the connection has a token, `x-centrifugo-client` with the client ID, `x-centrifugo-msg-id` for calls with a message ID, and `x-centrifugo-retransmit: 1` and `x-centrifugo-without-updates: 1` when the client set them, which are the client's unverified claim: do not use them for idempotency or correctness, and use the record of the `msg_id` instead;
+4. values set by Centrifugo: `authorization: Bearer <token>` for non-anonymous methods when the connection has a token, or `authorization: Bearer <identity>` for a method whose `credential` is `identity` (see [Identity credential](#identity-credential)), `x-centrifugo-client` with the client ID, `x-centrifugo-msg-id` for calls with a message ID, and `x-centrifugo-retransmit: 1` and `x-centrifugo-without-updates: 1` when the client set them, which are the client's unverified claim: do not use them for idempotency or correctness, and use the record of the `msg_id` instead;
 5. `x-forwarded-for` with the client address, as resolved by `client_address`. When the address is not resolved, no `x-forwarded-for` is sent, even if a source above carried one. Clients cannot set it: the name is reserved;
 6. `traceparent` and `tracestate` from the trace context of the call.
 
@@ -193,7 +194,7 @@ When `client.rebind.enabled`, the registry or `auth_class_claim` is on, the conn
 
 A connection gets a record only when a feature needs one: rebind, the registry, the auth class claim, or a user or client rate limit. With the access revocation store set, which the defaults do, a connection with no user whose token carries a session gets a record at connect, anonymous ones included, and is indexed by that session from connect on. A connection with no user and no session at connect gets none: the refresh which gives it a session attaches a 32-byte index membership and a disconnect hook to it, nothing else, so a revocation of that session reaches it through the index. With rebind, the registry, the auth class claim and the rate limiters off, a connection with no session allocates nothing for the record, with or without a user.
 
-With the registry on, every connection keeps its full connect token for its whole life, because each non-anonymous call forwards it to the backend as the bearer. That is about 0.3-1 KB per connection, bounded by the websocket read limit, and it is held in memory only while the registry is on. Keeping a hash instead is not possible, since the backend needs the bearer itself.
+With the registry on, every connection keeps its full connect token for its whole life, because each non-anonymous call forwards it to the backend as the bearer. That is about 0.3-1 KB per connection, bounded by the websocket read limit, and it is held in memory only while the registry is on. Keeping a hash instead is not possible, since the backend needs the bearer itself. With `rpc.registry.identity.drop_bearer_tokens` the connection keeps its identity instead of the token, see [Identity credential](#identity-credential).
 
 ### Token exchange over the connection
 
@@ -240,7 +241,7 @@ The `meta` claim of the access token is the connection's attribution: it is stor
 
 `refuse_expired_tokens` and `client.refresh_lead` work together:
 
-* The switch checks the JWT `exp` of the token the connection forwards, which is the claim the backend checks. It does not check `expire_at`. A token without `exp` is never refused, and a token with `expire_at` later than its `exp` is refused from `exp` until the client refreshes, while one with an earlier `expire_at` is forwarded until `exp`. A backend which checks `exp` must therefore issue tokens without `expire_at`, or with `expire_at` no later than `exp`.
+* The switch checks the JWT `exp` of the token the connection forwards, which is the claim the backend checks. For a method which forwards the identity, it checks the identity's `exp`, which is the token's `exp`. It does not check `expire_at`. A token without `exp` is never refused, and a token with `expire_at` later than its `exp` is refused from `exp` until the client refreshes, while one with an earlier `expire_at` is forwarded until `exp`. A backend which checks `exp` must therefore issue tokens without `expire_at`, or with `expire_at` no later than `exp`.
 * The switch checks at the start of a call, so a call admitted just before `exp` can still reach the backend after it.
 * The lead moves the refresh before `exp` for a token without `expire_at`, or with `expire_at` no later than `exp`. Pick a lead above the backend's clock skew plus the 99th percentile of the client's token fetch, so the refresh lands before the calls are refused.
 * `client.refresh_lead` is read at start, and a reload does not change it. The switch is validated against the config as loaded, so a reload which enables the switch while raising the lead from zero passes validation, and the running node keeps lead zero until its restart. Until then calls are refused from `exp`, with no margin for the refresh.
@@ -249,6 +250,187 @@ The `meta` claim of the access token is the connection's attribution: it is stor
 * The `exp` of the forwarded token is kept with the token whenever the registry is on, 8 bytes per connection, whatever the switch.
 * The SDK resends a tracked call refused with `later` up to 3 times, after delays drawn from [0, 250] ms, [0, 500] ms and [0, 1000] ms: about 1.75 s in total. A refresh that lands after that leaves the call failed with 109, so the lead must cover the token fetch and the round trip.
 * Clocks should be NTP-synced: the switch and the lead both compare with the node's clock.
+
+## Identity credential
+
+A method can forward a node-signed identity instead of the connection token. The identity is an HS256 JWS (RFC 7515, RFC 7519). The node signs it once for each token it verifies, at connect and at each refresh, and keeps it with the connection. A call then sends the stored identity, so the node does no cryptography per call, and a service verifies a token of about 0.4 KB with HS256 instead of the full token signature. This matters for post-quantum tokens: an ML-DSA-44 connection token is about 3.75 KB.
+
+The mode changes only the form of the forwarded credential: what a call carries, not when it carries one or for how long. The identity is present exactly when the bearer would be, and it carries the token's JWT `exp`.
+
+The identity is off until `rpc.registry.identity.key` is set. `bearer` remains the default credential of every method.
+
+### Configuration
+
+Node config, in `rpc.registry.identity`. It is read at start, and a change needs a restart.
+
+```json
+"rpc": {
+  "registry": {
+    "identity": {
+      "key": "<secret>",
+      "kid": "2026-12",
+      "issuer": "centrifugo",
+      "audience": "internal",
+      "claims": ["jti", "tenant", "beta"],
+      "drop_bearer_tokens": false
+    }
+  }
+}
+```
+
+* `key`: the HS256 key, the UTF-8 bytes of the string as given, with no decoding. At least 32 bytes. It must differ from every HMAC secret the node verifies tokens with, such as `client.token.hmac_secret_key` and its previous key. The key is a secret: it is never logged, the config output hides it as it hides `client.token.hmac_secret_key`, and it can be set from the environment as `CENTRIFUGO_RPC_REGISTRY_IDENTITY_KEY`.
+* `kid`: the `kid` header of every identity. Required with `key`. Matches `^[A-Za-z0-9_.:/-]{1,128}$`.
+* `issuer`: the `iss` claim. Required with `key`.
+* `audience`: the `aud` claim, a single string. Required with `key`.
+* `claims`: top-level claims copied from each verified connection token, in this order. Optional. See [Payload](#payload).
+* `drop_bearer_tokens`: `true` keeps only the identity on each connection, see [Memory](#memory). Needs `key`.
+
+Without `key`, every other identity field must be empty or false. The identity can't be used with `client.insecure` or `client.insecure_skip_token_signature_verify`: an identity signed from an unverified token would turn client-chosen claims into node-attested ones. The identity fields are checked by `Validate()` at start, on every config check and on every main-config reload.
+
+Registry entries get a `credential` field on `defaults`, on targets and on methods:
+
+```yaml
+defaults:
+  credential: identity
+targets:
+  - name: legacy
+    credential: bearer          # every method of this target forwards the raw token
+methods:
+  - method: files.finalize
+    target: files
+    credential: bearer          # override for one method
+```
+
+* `credential` is `bearer` or `identity`. Empty inherits, in this order: method, target, defaults, then `bearer`. This is the same lookup order `timeout` uses.
+* An anonymous method forwards no credential, whatever its `credential` says.
+* `identity` anywhere in the registry file needs `identity.key`. The check runs at start and on every registry reload.
+* With `drop_bearer_tokens`, no method which is not anonymous may resolve to `bearer`. A registry which does is refused at start, and a reload which does is refused while the current registry stays active, as any invalid reload does.
+
+### Wire format
+
+The identity is a compact serialization, `base64url(header) "." base64url(payload) "." base64url(HMAC-SHA256)`, with no padding. It is sent as `authorization: Bearer <identity>`, in the same header as the token. A service picks its verifier by `typ`, `kid` or `alg`, and a helper which forwards the inbound credential to another service keeps working unchanged.
+
+Header, with fields in this order. It is the same for every identity of a node, and its base64url form is computed once at start:
+
+```json
+{"alg":"HS256","typ":"identity+jwt","kid":"<kid>"}
+```
+
+`typ` is the short form of the media type `application/identity+jwt` (RFC 7515 §4.1.9, RFC 8725 §3.11). It is distinct from `JWT`, so a validator which checks `typ` never takes an identity for a session token, and a client edge which checks it refuses one.
+
+#### Payload
+
+The node sets these claims first, in this order:
+
+| Claim | Value |
+|---|---|
+| `iss` | `identity.issuer` |
+| `aud` | `identity.audience`, as a JSON string |
+| `sub` | The user of the connection, as the node bound it, which respects `user_id_claim`. Omitted when the token has no user. The string is kept byte for byte: it is never parsed as a number, trimmed or re-encoded, so UUIDs, emails and prefixed IDs arrive as issued. Only JSON escaping can differ from the token's text, which no JSON reader sees. A user ID which is not valid UTF-8 is a signing error, never a replaced character. |
+| `auth_class` | The class the node derived at verification: `pending_2fa`, `authenticated`, `bot` or `anonymous`. Set only when the class was derived under `rpc.registry.auth_class_claim`. The identity keeps the class it was signed under. A deployment without `auth_class_claim` gets no `auth_class`. |
+| `iat` | The token's `iat`, not the signing time. Omitted when the token has none. |
+| `exp` | The token's JWT `exp`. Omitted when the token has none, and then the identity has no expiry either. It does not follow `expire_at`. |
+
+Then the configured `claims` follow, in configured order. Each is copied from the verified token's claims JSON:
+
+* The raw value bytes are copied unchanged: a string stays a string, a boolean a boolean, a number keeps its exact literal, and objects and arrays are copied whole.
+* A missing claim is omitted. It is never written as `null`. A claim which the token carries as `null` is copied as `null`, like any other value.
+* A name matches a top-level key exactly. There is no path syntax: `a.b` is the key `a.b`.
+* A token in which a listed claim occurs more than once is refused as an invalid token, at connect and at refresh. Parsers disagree on which duplicate wins, so the node refuses rather than sign a value which depends on the parser. Duplicates of unlisted claims are ignored.
+* `iss`, `aud`, `sub`, `auth_class`, `iat`, `exp` and `nbf` are reserved and can't be listed. `jti` is not reserved: list it to pass the token's `jti` through unchanged, which a service whose revocation check keys on it needs.
+* The token's own `iss`, `aud` and `nbf` are not carried, because the identity has its own `iss` and `aud`. A deployment with several token issuers which needs the issuer downstream puts it in a custom claim at the source and lists that claim.
+
+Example, with `claims: ["jti", "tenant", "beta"]` and an auth class claim configured:
+
+```json
+{"iss":"centrifugo","aud":"internal","sub":"42","auth_class":"authenticated","iat":1765584000,"exp":1765587600,"jti":"8f1c…","tenant":"acme","beta":true}
+```
+
+The node-set strings are written JSON-encoded, never spliced in raw. Claim names and `kid` match the name pattern above, so they are written between quotes without escaping.
+
+The fixed part of an identity (header, signature and node claims) is about 0.3 KB, and a typical identity is 0.3-0.5 KB. Each configured claim adds its own size. Objects and arrays are copied whole, with no cap, so the operator decides what the identity carries.
+
+### Lifecycle
+
+The identity is signed where the node verifies a connection token, and stored in the connection next to the token. It is immutable and swapped with the identity pointer, so a call needs no lock. Signing is keyed on the event holding a verified token, not on the origin of the connection: an anonymous-origin connection rebound to a user token gets an identity, as it gets the bearer today.
+
+| Event | Identity |
+|---|---|
+| Connect with a token | Signed from the verified token. |
+| Refresh with a token of the same user | Signed again from the new token. A rejected refresh keeps the previous identity. |
+| Refresh with a token which rebinds the connection | Signed again from the new token. A failed rebind keeps the previous one. |
+| Refresh without a connection record | None: such a connection keeps no token, so it keeps no identity either. |
+| Refresh answered by a refresh proxy | Unchanged. The proxy returns no token of this server, so nothing is copied from it. The identity expires at the `exp` of the last verified token, as the bearer does today. |
+| Connect proxy connections, and anonymous connections not rebound to a token | None, as no bearer is forwarded for them today. A connect proxy connection which later refreshes with a token of its user keeps that token, and so gets an identity signed from it. |
+
+A refresh proxy does not re-sign the identity, because the copied claims, `jti` among them, belong to the last verified token. Signing them with a later `exp` would vouch for that token's claims past its own expiry.
+
+Each path signs before it changes any state, so a signing error leaves the connection as it was. The client gets the internal server error, and the log line carries the client id only: never the claims, the key or the identity. HMAC with a valid key does not fail in practice.
+
+The node signs whenever `key` is set, even while no method uses the identity yet. The cost is about 0.4 KB and one HMAC per connection. In return, a registry reload which switches a method to `identity` works at once for every connection, with no wait for the next refresh.
+
+### Calls
+
+The connection's credentials are selected by the method's effective `credential`: the kept token, or the identity. The identity is sent as `authorization: Bearer <identity>`, and a call reuses the stored header value, so it neither concatenates nor copies the credential. An anonymous method sends nothing.
+
+`rpc.registry.refuse_expired_tokens` applies to either credential. The identity's `exp` is the token's `exp`, so the check and its `errors.token_expired` error stay as they are. The check keys on the connection holding a credential of that kind.
+
+The exactly-once path (see [Exactly-once calls](#exactly-once-calls)) selects the credential the same way on its calls.
+
+### Memory
+
+* Without `drop_bearer_tokens`, a connection keeps both credentials when the identity is configured: the token, and the identity. A registry reload which switches a method between `bearer` and `identity` then takes effect at once, for every connection.
+* With `drop_bearer_tokens: true`, a connection keeps only the identity. An ML-DSA-44 connection then holds about 0.4 KB instead of 3.75 KB. The rule above applies: no non-anonymous method may use `bearer`.
+* `exp` is kept whenever either credential is kept.
+
+### Reload
+
+The identity settings are read once, at start, and every path uses those start-time values, never the live config:
+
+* A main-config reload (SIGHUP) which changes any field of `rpc.registry.identity` is refused. The current config is kept, and the log names the changed fields (`key`, `kid`, `issuer`, `audience`, `claims`, `drop_bearer_tokens`), never their values.
+* A registry reload (file poll or SIGHUP) is checked against the start-time identity settings, so a reload which adds a `bearer` method that is not anonymous is refused while `drop_bearer_tokens` runs at start.
+* The claim list of the verifier is set at start only. A verifier reload keeps it.
+
+### What a service checks
+
+A service which verifies an identity checks:
+
+* `alg` is `HS256`;
+* `typ` is `identity+jwt`;
+* `kid` is in its verification set;
+* `iss` and `aud` are the values it expects;
+* `exp`, when present. A deployment whose tokens always carry `exp` should require it;
+* `auth_class`, when its methods distinguish classes.
+
+A client edge must refuse an identity.
+
+The identity is a bearer credential, of the same replay class as the token, until its `exp`. Anyone who holds `key` can sign identities: the node, and every service which verifies them. Use it only where those services are trusted to the same level as the node. Where the node-to-service network is not trusted, set TLS on the targets (`targets[].grpc.tls`). Logs never carry the identity.
+
+#### Libraries
+
+nimbus-jose-jwt (Java) accepts only `typ: JWT` by default. A service there sets `setJWSTypeVerifier` with `identity+jwt`. jsonwebtoken, PyJWT, golang-jwt, jjwt and the .NET handlers do not check `typ` by default, so a service checks it itself.
+
+### Key rotation
+
+The node signs with one key, and it never verifies an identity, so it has no list of keys.
+
+1. Add the new `kid` and key to the services' verification sets, and keep the old one.
+2. Roll the nodes to the new `kid` and `key`. A restarted node drops its connections, and they sign again on reconnect. From then on, new calls carry the new `kid`.
+3. Remove the old key from the services once no service can still hold a forwarded identity under the old `kid`. That covers queued or deferred work which kept the inbound credential. The longest a held identity can last is the longest token lifetime.
+
+### Cost
+
+* At connect and at refresh: one payload build, from the precomputed header, the node claims and the raw claim bytes, and one HMAC-SHA256 over about 0.4 KB, which takes a few µs. Both are small next to the token verification itself, such as an ML-DSA-44 verify.
+* Per call: no cryptography, the metadata drops from about 3.75 KB to about 0.4 KB for a post-quantum token, and no copy of the credential.
+* Claim extraction: one pass over the claims JSON, which also catches duplicates. It runs only when `claims` is set, and only at verification time.
+
+### Upgrade note
+
+Upgrading changes nothing until `identity.key` is set. Once it is set:
+
+* once `claims` is set, a token in which a listed claim occurs twice is refused, at connect and at refresh, for every connection whatever the credentials of its methods. A token which was accepted before can then be refused, though no sane issuer writes duplicate keys;
+* the identity does not carry the token's `iss`, `aud` or `nbf`;
+* its `exp` is the JWT `exp`, not `expire_at`. A token with `expire_at` and no `exp` gives an identity with no expiry, exactly as its bearer has today.
 
 ## Error mapping
 

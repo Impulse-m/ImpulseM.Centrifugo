@@ -47,6 +47,9 @@ type ConnectToken struct {
 	// FilterTemplateClaims are the values of the claims which server tags filter templates refer to.
 	// Zero when no namespace has a template.
 	FilterTemplateClaims filtertemplate.Claims
+	// IdentityClaims is the JSON fragment of the claims listed in rpc.registry.identity.claims, without braces, as
+	// `"name":value` pairs in the configured order. Nil when none are listed or none is present in the token.
+	IdentityClaims []byte
 }
 
 type SubscribeToken struct {

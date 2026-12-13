@@ -104,6 +104,10 @@ type VerifierConfig struct {
 	// Empty value means generation is not extracted (always zero).
 	GenerationClaim string
 
+	// IdentityClaims are the top-level claims copied into the registry identity of a connection, in the configured
+	// order. Empty value means no claims are copied and the claims are not parsed.
+	IdentityClaims []string
+
 	// IgnoreSubscriptionClaims makes the verifier ignore the channels and subs claims of connection tokens: they give no
 	// server-side subscriptions and are not checked against the namespaces. Zero value keeps the claims.
 	IgnoreSubscriptionClaims bool
@@ -174,6 +178,7 @@ func NewTokenVerifierJWT(config VerifierConfig, cfgContainer *config.Container) 
 		sessionClaim:    sessionClaimOrDefault(config.SessionClaim),
 		generationClaim: config.GenerationClaim,
 
+		identityClaims:           config.IdentityClaims,
 		ignoreSubscriptionClaims: config.IgnoreSubscriptionClaims,
 	}
 
@@ -225,6 +230,7 @@ type VerifierJWT struct {
 	authClassClaim                  string
 	sessionClaim                    string
 	generationClaim                 string
+	identityClaims                  []string
 	ignoreSubscriptionClaims        bool
 	closeOnce                       sync.Once
 }
@@ -813,6 +819,10 @@ func (verifier *VerifierJWT) VerifyConnectToken(t string, skipVerify bool) (Conn
 	ct.Session = verifier.sessionFromClaims(token.Claims(), claims.RegisteredClaims)
 	ct.Generation = verifier.generationFromClaims(token.Claims())
 	ct.FilterTemplateClaims = verifier.filterTemplateClaims(token.Claims())
+	ct.IdentityClaims, err = verifier.identityClaimsFromClaims(token.Claims())
+	if err != nil {
+		return ConnectToken{}, err
+	}
 	if claims.RegisteredClaims.IssuedAt != nil {
 		ct.IssuedAt = claims.RegisteredClaims.IssuedAt.Unix()
 	}

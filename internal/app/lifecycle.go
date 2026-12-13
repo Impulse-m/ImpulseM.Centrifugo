@@ -400,6 +400,10 @@ func (a *App) reloadFromFile() error {
 		log.Error().Msgf("error reloading: %v", err)
 		return err
 	}
+	if err = config.CheckRPCRegistryIdentityReload(a.container.Config(), newCfg); err != nil {
+		log.Error().Msgf("error reloading: %v", err)
+		return err
+	}
 	if err = reloadConfig(newCfg, a.container, a.proxyMap, a.tokenVerifier, a.subTokenVerifier, a.rpcRegistry); err != nil {
 		log.Error().Msgf("error reloading: %v", err)
 		return err

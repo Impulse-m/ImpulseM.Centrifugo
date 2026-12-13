@@ -19,9 +19,9 @@ type Signer struct {
 	// headerPart is the base64url form of the header. The header is the same for every identity of the node, so it is
 	// computed once in NewSigner.
 	headerPart string
-	issuer     string
-	audience   string
-	signer     jwt.Signer
+	// payloadPrefix is the start of every payload, `{"iss":...,"aud":...`, computed once in NewSigner for the same reason.
+	payloadPrefix []byte
+	signer        jwt.Signer
 }
 
 // NewSigner returns the signer of cfg, or nil and no error when cfg.Key is empty, which means the identity is off.
@@ -32,12 +32,6 @@ func NewSigner(cfg configtypes.RPCRegistryIdentity) (*Signer, error) {
 	if cfg.Kid == "" || cfg.Issuer == "" || cfg.Audience == "" {
 		return nil, errors.New("rpcidentity: kid, issuer and audience are required with key")
 	}
-	if !utf8.ValidString(cfg.Issuer) {
-		return nil, errors.New("rpcidentity: issuer is not valid UTF-8")
-	}
-	if !utf8.ValidString(cfg.Audience) {
-		return nil, errors.New("rpcidentity: audience is not valid UTF-8")
-	}
 
 	var header bytes.Buffer
 	header.WriteString(`{"alg":"HS256","typ":"identity+jwt","kid":`)
@@ -46,16 +40,25 @@ func NewSigner(cfg configtypes.RPCRegistryIdentity) (*Signer, error) {
 	}
 	header.WriteByte('}')
 
+	var prefix bytes.Buffer
+	prefix.WriteString(`{"iss":`)
+	if err := appendJSONString(&prefix, "issuer", cfg.Issuer); err != nil {
+		return nil, err
+	}
+	prefix.WriteString(`,"aud":`)
+	if err := appendJSONString(&prefix, "audience", cfg.Audience); err != nil {
+		return nil, err
+	}
+
 	signer, err := jwt.NewSignerHS(jwt.HS256, []byte(cfg.Key))
 	if err != nil {
 		return nil, fmt.Errorf("rpcidentity: creating HS256 signer: %w", err)
 	}
 
 	s := &Signer{
-		headerPart: base64.RawURLEncoding.EncodeToString(header.Bytes()),
-		issuer:     cfg.Issuer,
-		audience:   cfg.Audience,
-		signer:     signer,
+		headerPart:    base64.RawURLEncoding.EncodeToString(header.Bytes()),
+		payloadPrefix: prefix.Bytes(),
+		signer:        signer,
 	}
 	return s, nil
 }
@@ -67,14 +70,7 @@ func NewSigner(cfg configtypes.RPCRegistryIdentity) (*Signer, error) {
 // caller must pass valid JSON.
 func (s *Signer) Sign(user string, authClass string, iat int64, exp int64, claims []byte) (string, error) {
 	var payload bytes.Buffer
-	payload.WriteString(`{"iss":`)
-	if err := appendJSONString(&payload, "issuer", s.issuer); err != nil {
-		return "", err
-	}
-	payload.WriteString(`,"aud":`)
-	if err := appendJSONString(&payload, "audience", s.audience); err != nil {
-		return "", err
-	}
+	payload.Write(s.payloadPrefix)
 	if user != "" {
 		payload.WriteString(`,"sub":`)
 		if err := appendJSONString(&payload, "user ID", user); err != nil {

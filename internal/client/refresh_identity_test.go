@@ -259,7 +259,7 @@ func TestSameUserClassChangeOfProxyConnectionIsDenied(t *testing.T) {
 	next.origin = originProxy
 	next.class = 0
 	next.claim = ""
-	next.token = ""
+	next.bearer = ""
 	state.record.identity.Store(&next)
 
 	_, _, err := h.OnRefresh(client, centrifuge.RefreshEvent{

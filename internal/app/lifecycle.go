@@ -867,7 +867,6 @@ func reloadConfig(
 	}
 	confighelpers.SetRevokeClaims(&verifierConfig, newCfg.TokenRevoke, newCfg.UserTokensInvalidate)
 	confighelpers.SetAuthClassClaim(&verifierConfig, newCfg.RPC.Registry)
-	// SetIdentityClaims is not called here: the identity claim list is set at start only.
 	confighelpers.SetIgnoreSubscriptionClaims(&verifierConfig, newCfg.Client)
 	applyTokenVerifier, discardTokenVerifier, err := tokenVerifier.PrepareReload(verifierConfig)
 	if err != nil {

@@ -87,7 +87,7 @@ func TestRPCCallRunsWithTheIdentityOfItsScope(t *testing.T) {
 	first := &connIdentity{
 		origin:    originToken,
 		class:     registryTestClass("authenticated"),
-		token:     "token-first",
+		bearer:    "Bearer token-first",
 		tokenUser: "42",
 		account:   "42",
 		identity:  centrifuge.TokenIdentity{Session: [16]byte{1}},
@@ -95,7 +95,7 @@ func TestRPCCallRunsWithTheIdentityOfItsScope(t *testing.T) {
 	second := &connIdentity{
 		origin:    originToken,
 		class:     registryTestClass("authenticated"),
-		token:     "token-second",
+		bearer:    "Bearer token-second",
 		tokenUser: "43",
 		account:   "43",
 		identity:  centrifuge.TokenIdentity{Session: [16]byte{2}},

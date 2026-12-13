@@ -17,10 +17,11 @@ func (h *Handler) SetRPCIdentity(signer *rpcidentity.Signer, dropBearerTokens bo
 }
 
 // keptCredentials returns the credentials a connection keeps for the RPC method registry, for the verified token it
-// holds: the token, and the stored identity header value. Nothing is kept when the registry is disabled or the connection
-// has no token. The token is kept unless the handler drops bearer tokens. The identity is signed when a signer is set,
-// from the claims of verified. Its auth class is set only under an auth class claim, which is the claim argument. A
-// signing error is returned, and nothing is kept.
+// holds, as the authorization header values a call forwards: "Bearer <token>", and the stored identity. Building the
+// bearer value here, once per token, keeps the concatenation off the call path. Nothing is kept when the registry is
+// disabled or the connection has no token. The token is kept unless the handler drops bearer tokens. The identity is
+// signed when a signer is set, from the claims of verified. Its auth class is set only under an auth class claim, which
+// is the claim argument. A signing error is returned, and nothing is kept.
 func (h *Handler) keptCredentials(
 	token string,
 	verified jwtverify.ConnectToken,
@@ -30,12 +31,12 @@ func (h *Handler) keptCredentials(
 	if !h.rpcRegistry.Enabled() || token == "" {
 		return "", nil, nil
 	}
-	kept := token
-	if h.dropBearerTokens {
-		kept = ""
+	var bearer string
+	if !h.dropBearerTokens {
+		bearer = "Bearer " + token
 	}
 	if h.identitySigner == nil {
-		return kept, nil, nil
+		return bearer, nil, nil
 	}
 	var authClass string
 	if claim != "" {
@@ -45,7 +46,7 @@ func (h *Handler) keptCredentials(
 	if err != nil {
 		return "", nil, err
 	}
-	return kept, &identity, nil
+	return bearer, &identity, nil
 }
 
 // identityFailure logs a failure to sign the identity of the connection clientID, and returns the error the client gets.

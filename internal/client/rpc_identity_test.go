@@ -165,9 +165,9 @@ func TestRPCIdentityDropBearerKeepsNoToken(t *testing.T) {
 			id := connectReplyIdentity(t, reply)
 			require.NotNil(t, id.registryIdentity)
 			if tt.wantToken {
-				require.Equal(t, token, id.token)
+				require.Equal(t, "Bearer "+token, id.bearer)
 			} else {
-				require.Empty(t, id.token)
+				require.Empty(t, id.bearer)
 			}
 		})
 	}
@@ -300,10 +300,12 @@ func TestRPCIdentityRejectedRefreshRestoresIdentity(t *testing.T) {
 	require.NotNil(t, prev.registryIdentity)
 
 	require.NoError(t, store.RevokeSession(revokeTestOtherUUID, now, 0, nil))
-	_, _, err = h.OnRefresh(client, centrifuge.RefreshEvent{
+	refreshed, _, err := h.OnRefresh(client, centrifuge.RefreshEvent{
 		Token: getConnTokenWithClaims(t, map[string]any{"sub": "42", "jti": revokeTestOtherUUID, "iat": now - 5}),
 	}, nil)
-	require.Error(t, err)
+	// A revoked refresh token is answered as expired, without an error, see refreshRevokeReply.
+	require.NoError(t, err)
+	require.True(t, refreshed.Expired)
 	require.Same(t, prev, connStateOf(client).identity.Load())
 }
 
@@ -394,7 +396,7 @@ func TestRPCIdentityProxyAndAnonymousHaveNoIdentity(t *testing.T) {
 			id := rec.identity.Load()
 			require.Equal(t, tt.origin, id.origin)
 			require.Nil(t, id.registryIdentity)
-			require.Empty(t, id.token)
+			require.Empty(t, id.bearer)
 			require.Zero(t, id.exp)
 		})
 	}
@@ -432,12 +434,13 @@ func TestRPCIdentityRefusesExpiredIdentityOnly(t *testing.T) {
 	backend := newRegistryTestBackend(t)
 	registry := startRegistryTestRegistry(t, reg, backend)
 	cfg := config.DefaultConfig()
+	cfg.Client.RefreshLead = configtypes.Duration(60 * time.Second)
 	cfg.RPC.Registry = reg
 	h, _ := newIdentityTestHandler(t, cfg, registry, nil, identityTestSigner(t), true)
 
 	exp := time.Now().Unix() + 2
 	client := expiryTestClient(t, h, "c1", expiryTestToken(t, "42", exp, 0), "")
-	require.Empty(t, connStateOf(client).identity.Load().token)
+	require.Empty(t, connStateOf(client).identity.Load().bearer)
 	waitUntilUnix(t, exp)
 
 	_, err := h.OnRPC(client, centrifuge.RPCEvent{Method: "users.get", Data: []byte("x")}, nil)

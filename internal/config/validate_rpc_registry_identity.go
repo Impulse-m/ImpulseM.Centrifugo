@@ -99,6 +99,7 @@ func validateRPCRegistryIdentityKeyReuse(c Config, key string) error {
 		{path: "client.subscription_token.token.hmac_previous_secret_key", value: c.Client.SubscriptionToken.Token.HMACPreviousSecretKey},
 		{path: "shared_poll.hmac_secret_key", value: c.SharedPoll.HMACSecretKey},
 		{path: "shared_poll.hmac_previous_secret_key", value: c.SharedPoll.HMACPreviousSecretKey},
+		{path: "admin.secret", value: c.Admin.Secret},
 	}
 	for _, secret := range secrets {
 		if secret.value != "" && secret.value == key {

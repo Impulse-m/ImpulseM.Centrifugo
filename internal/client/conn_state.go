@@ -48,14 +48,16 @@ type connState struct {
 }
 
 // connIdentity is the identity of a connection: what its token proves and the user it is bound to. It is immutable
-// once stored. Every path which gives a connection an identity builds one with nextIdentity. registryIdentity is the
-// stored authorization header value of the identity credential, nil when none is kept. exp is the JWT exp of the kept
-// token or identity, zero without one or without exp.
+// once stored. Every path which gives a connection an identity builds one with nextIdentity. bearer is the stored
+// authorization header value of the kept token, "Bearer <token>", empty when no token is kept. registryIdentity is the
+// stored authorization header value of the identity credential, nil when none is kept. A call forwards either one as
+// it is, so it neither concatenates nor copies the credential. exp is the JWT exp of the kept token or identity, zero
+// without one or without exp.
 type connIdentity struct {
 	origin           connOrigin
 	class            rpcregistry.AuthClass
 	claim            string
-	token            string
+	bearer           string
 	registryIdentity *string
 	tokenUser        string
 	account          string
@@ -268,14 +270,14 @@ func adoptConnState(client *centrifuge.Client) *connState {
 
 // nextIdentity builds the identity of a connection from the token it holds now. prev is nil at connect. The account is
 // the user of the token when it has one, else the account held before, so a logout keeps the account and a later token
-// of another user is refused by the account check. The origin never changes. The exp is the token's exp when a token or
-// a registry identity is kept.
+// of another user is refused by the account check. The origin never changes. bearer and registryIdentity are the stored
+// header values keptCredentials returns. The exp is the token's exp when either one is kept.
 func nextIdentity(
 	prev *connIdentity,
 	origin connOrigin,
 	class rpcregistry.AuthClass,
 	claim string,
-	token string,
+	bearer string,
 	registryIdentity *string,
 	verified jwtverify.ConnectToken,
 ) *connIdentity {
@@ -283,13 +285,13 @@ func nextIdentity(
 		origin:           origin,
 		class:            class,
 		claim:            claim,
-		token:            token,
+		bearer:           bearer,
 		registryIdentity: registryIdentity,
 		tokenUser:        verified.UserID,
 		account:          verified.UserID,
 		identity:         tokenIdentityOf(verified),
 	}
-	if token != "" || registryIdentity != nil {
+	if bearer != "" || registryIdentity != nil {
 		next.exp = verified.TokenExp
 	}
 	if prev != nil {

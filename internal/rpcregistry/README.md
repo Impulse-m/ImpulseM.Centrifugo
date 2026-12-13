@@ -334,7 +334,7 @@ The node sets these claims first, in this order:
 Then the configured `claims` follow, in configured order. Each is copied from the verified token's claims JSON:
 
 * The raw value bytes are copied unchanged: a string stays a string, a boolean a boolean, a number keeps its exact literal, and objects and arrays are copied whole.
-* A missing claim is omitted. It is never written as `null`.
+* A missing claim is omitted. It is never written as `null`. A claim which the token carries as `null` is copied as `null`, like any other value.
 * A name matches a top-level key exactly. There is no path syntax: `a.b` is the key `a.b`.
 * A token in which a listed claim occurs more than once is refused as an invalid token, at connect and at refresh. Parsers disagree on which duplicate wins, so the node refuses rather than sign a value which depends on the parser. Duplicates of unlisted claims are ignored.
 * `iss`, `aud`, `sub`, `auth_class`, `iat`, `exp` and `nbf` are reserved and can't be listed. `jti` is not reserved: list it to pass the token's `jti` through unchanged, which a service whose revocation check keys on it needs.
@@ -361,7 +361,7 @@ The identity is signed where the node verifies a connection token, and stored in
 | Refresh with a token which rebinds the connection | Signed again from the new token. A failed rebind keeps the previous one. |
 | Refresh without a connection record | None: such a connection keeps no token, so it keeps no identity either. |
 | Refresh answered by a refresh proxy | Unchanged. The proxy returns no token of this server, so nothing is copied from it. The identity expires at the `exp` of the last verified token, as the bearer does today. |
-| Connect proxy connections, and anonymous connections not rebound to a token | None, as no bearer is forwarded for them today. |
+| Connect proxy connections, and anonymous connections not rebound to a token | None, as no bearer is forwarded for them today. A connect proxy connection which later refreshes with a token of its user keeps that token, and so gets an identity signed from it. |
 
 A refresh proxy does not re-sign the identity, because the copied claims, `jti` among them, belong to the last verified token. Signing them with a later `exp` would vouch for that token's claims past its own expiry.
 

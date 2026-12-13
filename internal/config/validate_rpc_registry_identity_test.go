@@ -231,6 +231,13 @@ func TestValidateRPCRegistryIdentity(t *testing.T) {
 			},
 			wantErr: "rpc.registry.identity.key: must differ from shared_poll.hmac_previous_secret_key",
 		},
+		{
+			name: "key equal to admin secret",
+			modify: func(cfg *Config) {
+				cfg.Admin.Secret = identityTestKey
+			},
+			wantErr: "rpc.registry.identity.key: must differ from admin.secret",
+		},
 	}
 
 	for _, tc := range testCases {

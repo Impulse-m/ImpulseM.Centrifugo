@@ -250,11 +250,12 @@ func registryErrorValue(e configtypes.RPCRegistryError) *centrifuge.Error {
 }
 
 // registryCaller is the identity a connection calls the registry with. It is read once for a call, from the record of the
-// connection, so the token, the identity credential, the class and the dedup scope of the call are those of one identity.
-// exp is the JWT exp of the token, zero when the token has none. recorded is false for a connection without a record,
-// whose token identity is the one Core holds: Core's identity is read only when the dedup scope needs it, see rpcTrackCall.
+// connection, so the credentials, the class and the dedup scope of the call are those of one identity. bearer and
+// registryIdentity are the stored header values of the connection, see connIdentity. exp is the JWT exp of the token,
+// zero when the token has none. recorded is false for a connection without a record, whose token identity is the one
+// Core holds: Core's identity is read only when the dedup scope needs it, see rpcTrackCall.
 type registryCaller struct {
-	token            string
+	bearer           string
 	registryIdentity *string
 	class            rpcregistry.AuthClass
 	userID           string
@@ -275,7 +276,7 @@ func registryConnection(c rebindableClient, claim string) registryCaller {
 	}
 	id := rec.identity.Load()
 	return registryCaller{
-		token:            id.token,
+		bearer:           id.bearer,
 		registryIdentity: id.registryIdentity,
 		exp:              id.exp,
 		class:            effectiveClass(id, claim, c.UserID()),
@@ -285,9 +286,9 @@ func registryConnection(c rebindableClient, claim string) registryCaller {
 	}
 }
 
-// authorization returns the authorization header value a call of m forwards. It is empty for an anonymous method. The
-// identity credential is the stored header value of the identity, empty when none is kept. The bearer credential is the
-// kept token, empty when there is none.
+// authorization returns the authorization header value a call of m forwards, as the connection stores it. It is empty
+// for an anonymous method. The identity credential is empty when no identity is kept, and the bearer credential when no
+// token is kept.
 func (caller registryCaller) authorization(m *rpcregistry.Method) string {
 	if m.AuthClass == rpcregistry.AuthClassAnonymous {
 		return ""
@@ -298,10 +299,7 @@ func (caller registryCaller) authorization(m *rpcregistry.Method) string {
 		}
 		return *caller.registryIdentity
 	}
-	if caller.token == "" {
-		return ""
-	}
-	return "Bearer " + caller.token
+	return caller.bearer
 }
 
 // authClassName returns the name of the auth class reported to the client. It is empty when the registry is

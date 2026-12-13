@@ -970,8 +970,6 @@ func (verifier *VerifierJWT) VerifySubscribeToken(t string, skipVerify bool) (Su
 // replaced; it can't fail, so several verifiers may be reloaded all or nothing.
 // Calling discard instead closes what was built, for a reload which fails after
 // this prepare. Call exactly one of them. Calling discard after apply does nothing.
-// IdentityClaims is not applied: the list is set at start only, so a reload keeps
-// the start-time list that the registry identity was configured with.
 func (verifier *VerifierJWT) PrepareReload(config VerifierConfig) (apply func(), discard func(), err error) {
 	next, err := NewTokenVerifierJWT(config, verifier.cfgContainer)
 	if err != nil {

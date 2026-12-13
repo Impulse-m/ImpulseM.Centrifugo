@@ -32,6 +32,7 @@ func validateRPCRegistryLimits(reg configtypes.RPCRegistry, file configtypes.RPC
 		validateRPCAdmissionBudget,
 		validateRPCAffinity,
 		validateRPCResponseSizeHints,
+		validateRPCRegistryCredentials,
 	}
 	for _, check := range checks {
 		err := check(reg, file)

@@ -27,9 +27,9 @@ var ErrRPCResponseTooLarge = errors.New("rpc registry response too large")
 type RegistryCall struct {
 	// ClientID is the client id, sent as x-centrifugo-client.
 	ClientID string
-	// Token is the connection token. It is forwarded as bearer authorization to methods which
-	// are not anonymous. Empty when the connection has no token.
-	Token string
+	// Authorization is the full value of the authorization header: "Bearer " followed by the connection token or by
+	// the identity credential, as the method selects. It is forwarded to methods which are not anonymous. Empty for none.
+	Authorization string
 	// Data is the request payload, passed to the target untouched.
 	Data []byte
 	// Headers are the per-call client headers, forwarded when the method allow-lists them.
@@ -133,8 +133,8 @@ func registryRequestMetadata(ctx context.Context, m *rpcregistry.Method, call Re
 	// are written after the client headers, so they win if a client value ever gets through.
 	setListedHeaders(md, call.Headers, m.Headers, nil)
 
-	if m.AuthClass != rpcregistry.AuthClassAnonymous && call.Token != "" {
-		md.Set("authorization", "Bearer "+call.Token)
+	if m.AuthClass != rpcregistry.AuthClassAnonymous && call.Authorization != "" {
+		md.Set("authorization", call.Authorization)
 	}
 	md.Set(configtypes.RPCRegistryReservedHeaderPrefix+"client", call.ClientID)
 	if call.MsgID != 0 {

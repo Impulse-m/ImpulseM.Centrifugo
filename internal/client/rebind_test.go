@@ -53,7 +53,7 @@ func newRebindTestRecord(tokenUser string, class string) *connState {
 		origin = originToken
 		authClass = registryTestClass(class)
 	}
-	rec.identity.Store(nextIdentity(nil, origin, authClass, rebindTestClaim, "", jwtverify.ConnectToken{UserID: tokenUser}))
+	rec.identity.Store(nextIdentity(nil, origin, authClass, rebindTestClaim, "", nil, jwtverify.ConnectToken{UserID: tokenUser}))
 	return rec
 }
 
@@ -449,7 +449,7 @@ func budgetAllowed(h *Handler, st *ratelimit.ConnState) bool {
 func TestRebindPendingUnderOtherClaimIsRefused(t *testing.T) {
 	h, _ := newRebindTestHandler(t, configtypes.Rebind{Enabled: true}, false)
 	client, state := newRebindTestClientWithToken("", "42", "pending_2fa")
-	state.record.identity.Store(nextIdentity(nil, originToken, registryTestClass("pending_2fa"), "other_claim", "",
+	state.record.identity.Store(nextIdentity(nil, originToken, registryTestClass("pending_2fa"), "other_claim", "", nil,
 		jwtverify.ConnectToken{UserID: "42"}))
 	token := rebindTestToken(t, "42", "authenticated", revokeTestOtherUUID, nil)
 

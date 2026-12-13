@@ -19,6 +19,7 @@ import (
 	"github.com/centrifugal/centrifugo/v6/internal/logging"
 	"github.com/centrifugal/centrifugo/v6/internal/proxy"
 	"github.com/centrifugal/centrifugo/v6/internal/ratelimit"
+	"github.com/centrifugal/centrifugo/v6/internal/rpcidentity"
 	"github.com/centrifugal/centrifugo/v6/internal/rpcregistry"
 	"github.com/centrifugal/centrifugo/v6/internal/subsource"
 
@@ -125,6 +126,12 @@ type Handler struct {
 	// runningChannelLimit is the client.channel_limit the node runs with. It is read at Setup, as Core keeps the limit it was
 	// given at node creation, so a reload does not change it.
 	runningChannelLimit int
+	// identitySigner signs the identity credential of the connections of the registry. It is nil when the identity is off.
+	// It is set at start, see SetRPCIdentity.
+	identitySigner *rpcidentity.Signer
+	// dropBearerTokens is the rpc.registry.identity.drop_bearer_tokens the node runs with. It is read at start, see
+	// SetRPCIdentity.
+	dropBearerTokens bool
 }
 
 // NewHandler creates new Handler.
@@ -679,7 +686,10 @@ func (h *Handler) OnClientConnecting(
 		return centrifuge.ConnectReply{}, err
 	}
 	storeConnectionTokenFilters(storage, subscriptions)
-	rec := h.connectRecord(cfg, storage, connectOriginOf(e.Token, connectProxyHandler != nil), e.Token, verified, credentials)
+	rec, err := h.connectRecord(cfg, storage, connectOriginOf(e.Token, connectProxyHandler != nil), e.Token, verified, credentials)
+	if err != nil {
+		return centrifuge.ConnectReply{}, identityFailure(e.ClientID, err)
+	}
 	h.storeRPCConnection(storage, e.Instance)
 
 	finalReply := centrifuge.ConnectReply{

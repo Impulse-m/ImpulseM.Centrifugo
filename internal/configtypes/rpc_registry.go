@@ -111,6 +111,8 @@ type RPCRegistry struct {
 	MemoryWatermarkBytes int64 `mapstructure:"memory_watermark_bytes" json:"memory_watermark_bytes" envconfig:"memory_watermark_bytes" yaml:"memory_watermark_bytes" toml:"memory_watermark_bytes" expose:"full" doc:"Resident memory of the process in bytes above which new registry calls are refused with the overloaded error and the retry signal later. Refusals stop when the memory is under 90% of the watermark. Zero means off. Set it below GOMEMLIMIT or the container limit. Read at start: a change takes effect after a restart."`
 	// RefuseExpiredTokens refuses a call of a method which is not anonymous when the token its connection would forward has expired.
 	RefuseExpiredTokens bool `mapstructure:"refuse_expired_tokens" json:"refuse_expired_tokens" envconfig:"refuse_expired_tokens" yaml:"refuse_expired_tokens" toml:"refuse_expired_tokens" doc:"Refuses a call of a method which is not anonymous when the connection token it would forward has expired by the server clock. The call is not executed: the client gets errors.token_expired, a temporary error whose metadata has <<x-centrifugo-retry>> set to <<later>>. Needs client-side refresh, so it can't be used with client.insecure or client.proxy.refresh.enabled."`
+	// Identity configures the node-signed identity credential, which a method forwards when its credential is identity.
+	Identity RPCRegistryIdentity `mapstructure:"identity" json:"identity" envconfig:"identity" yaml:"identity" toml:"identity" doc:"Node-signed identity credential: an HS256 token which a method with credential <<identity>> forwards instead of the connection token. Off unless key is set. Read at start: a change needs a restart."`
 
 	// Defaults are applied to every method which does not set the field itself.
 	Defaults RPCMethodDefaults `mapstructure:"defaults" json:"defaults" envconfig:"defaults" yaml:"defaults" toml:"defaults" doc:"Defaults applied to methods and targets which do not set the field themselves. Set <<auth_class>> here, or every method must state its own class."`
@@ -118,6 +120,29 @@ type RPCRegistry struct {
 	Targets []RPCTarget `mapstructure:"targets" json:"targets" envconfig:"targets" yaml:"targets" toml:"targets" doc:"gRPC backend targets the registry methods call. Use this or <<file>>, not both."`
 	// Methods are the registry entries. Inline alternative to File.
 	Methods []RPCMethod `mapstructure:"methods" json:"methods" envconfig:"methods" yaml:"methods" toml:"methods" doc:"Registry entries: client RPC method names mapped to gRPC methods of targets. Use this or <<file>>, not both."`
+}
+
+// Credentials a registry method can forward.
+const (
+	RPCCredentialBearer   = "bearer"
+	RPCCredentialIdentity = "identity"
+)
+
+// RPCRegistryIdentity configures the node-signed identity credential: an HS256 token which the node signs once per
+// connection, from the verified connection token, and which a method with credential identity forwards.
+type RPCRegistryIdentity struct {
+	// Key is the HS256 key which signs identities. It is a secret, so it is not shown by the config output.
+	Key string `mapstructure:"key" json:"key" envconfig:"key" yaml:"key" toml:"key" doc:"HS256 key which signs the identity credential, 32 bytes or more. Every service which verifies identities needs it, so set it only where those services are trusted as the node is. Read at start: a change needs a restart."`
+	// Kid is the kid header of every identity.
+	Kid string `mapstructure:"kid" json:"kid" envconfig:"kid" yaml:"kid" toml:"kid" expose:"full" doc:"kid header of every identity. Required with key. Letters, digits and the characters _ . : / -, up to 128. Read at start: a change needs a restart."`
+	// Issuer is the iss claim of every identity.
+	Issuer string `mapstructure:"issuer" json:"issuer" envconfig:"issuer" yaml:"issuer" toml:"issuer" expose:"full" doc:"iss claim of every identity. Required with key. Read at start: a change needs a restart."`
+	// Audience is the aud claim of every identity.
+	Audience string `mapstructure:"audience" json:"audience" envconfig:"audience" yaml:"audience" toml:"audience" expose:"full" doc:"aud claim of every identity, a single string. Required with key. Read at start: a change needs a restart."`
+	// Claims are the claims copied from the verified connection token into every identity.
+	Claims []string `mapstructure:"claims" json:"claims" envconfig:"claims" yaml:"claims" toml:"claims" expose:"full" doc:"Claims copied from the verified connection token into every identity, in this order, with their JSON values unchanged. A name matches a top-level key exactly, and a missing claim is omitted. Names must be unique, and not iss, aud, sub, auth_class, iat, exp or nbf, which the node sets itself. Read at start: a change needs a restart."`
+	// DropBearerTokens makes connections keep no raw connection token, only the identity.
+	DropBearerTokens bool `mapstructure:"drop_bearer_tokens" json:"drop_bearer_tokens" envconfig:"drop_bearer_tokens" yaml:"drop_bearer_tokens" toml:"drop_bearer_tokens" doc:"Connections keep only the identity and no raw connection token, so every method which is not anonymous must have credential identity. Needs key. Read at start: a change needs a restart."`
 }
 
 // RPCRegistryErrors holds the protocol errors returned for registry-originated failures.
@@ -193,6 +218,8 @@ type RPCMethodDefaults struct {
 	MaxResponseBytes int `mapstructure:"max_response_bytes" json:"max_response_bytes" envconfig:"max_response_bytes" yaml:"max_response_bytes" toml:"max_response_bytes" doc:"Response size limit in bytes for methods and targets which do not set one. Zero means the built-in default of 1 MiB."`
 	// Idempotent is the default idempotency of methods. Calls of non-idempotent methods are deduplicated when rpc.registry.dedup is enabled.
 	Idempotent bool `mapstructure:"idempotent" json:"idempotent" envconfig:"idempotent" yaml:"idempotent" toml:"idempotent" doc:"Default for methods which do not set idempotent. A call of a non-idempotent method with a msg_id is deduplicated when rpc.registry.dedup is enabled; an idempotent one is re-executed on retransmit and cancelled on disconnect."`
+	// Credential is the credential of methods and targets which do not set one.
+	Credential string `mapstructure:"credential" json:"credential" envconfig:"credential" yaml:"credential" toml:"credential" expose:"full" doc:"Credential a call forwards to the target: <<bearer>> for the connection token, or <<identity>> for the node-signed identity, which needs rpc.registry.identity.key. Empty means <<bearer>>. Methods and targets which do not set it inherit this value."`
 }
 
 // RPCTarget is a gRPC backend the registry methods call.
@@ -215,6 +242,8 @@ type RPCTarget struct {
 	EmulatedHeaders []string `mapstructure:"emulated_headers" json:"emulated_headers" envconfig:"emulated_headers" yaml:"emulated_headers" toml:"emulated_headers" expose:"full" doc:"Names of connect-time client headers forwarded to the target. Lower-case. Reserved names are rejected."`
 	// GRPC is the gRPC client configuration of the target: TLS, credentials, compression and static metadata.
 	GRPC ProxyCommonGRPC `mapstructure:"grpc" json:"grpc" envconfig:"grpc" yaml:"grpc" toml:"grpc" doc:"gRPC client configuration of the target: TLS, credentials, compression and static metadata."`
+	// Credential is the credential of the methods of this target which do not set one.
+	Credential string `mapstructure:"credential" json:"credential" envconfig:"credential" yaml:"credential" toml:"credential" expose:"full" doc:"Credential the methods of this target forward when they do not set one: <<bearer>> or <<identity>>. Empty inherits defaults.credential."`
 }
 
 // RPCMethod is one registry entry: a client RPC method mapped to a gRPC method of a target.
@@ -241,6 +270,8 @@ type RPCMethod struct {
 	ErrorMetadata []string `mapstructure:"error_metadata" json:"error_metadata" envconfig:"error_metadata" yaml:"error_metadata" toml:"error_metadata" expose:"full" doc:"Backend trailer keys copied into the protocol error metadata. Lower-case. Names that start with x-centrifugo- are dropped at runtime."`
 	// ResponseSizeHint bounds the reply of a call by a size the request names. Nil means every call is bounded by MaxResponseBytes.
 	ResponseSizeHint *RPCResponseSizeHint `mapstructure:"response_size_hint" json:"response_size_hint" envconfig:"response_size_hint" yaml:"response_size_hint" toml:"response_size_hint" doc:"Bounds the reply of a call by the payload size its request names, so a small read reserves a small budget. Unset means every call reserves max_response_bytes."`
+	// Credential is the credential this method forwards to its target.
+	Credential string `mapstructure:"credential" json:"credential" envconfig:"credential" yaml:"credential" toml:"credential" expose:"full" doc:"Credential this method forwards to its target: <<bearer>> for the connection token, or <<identity>> for the node-signed identity. Empty inherits the target, then defaults.credential, then <<bearer>>. An anonymous method forwards no credential."`
 }
 
 // RPCResponseSizeHint names the request field which holds the payload size a call asks for.

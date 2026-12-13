@@ -93,6 +93,16 @@ func SetAuthClassClaim(verifierConfig *jwtverify.VerifierConfig, registry config
 	verifierConfig.AuthClassClaim = registry.AuthClassClaim
 }
 
+// SetIdentityClaims sets the claims which the registry identity copies from a connection token on a verifier config
+// made by MakeVerifierConfig. The claims are set only when the RPC registry is enabled and the identity has a key.
+// Call it at startup only, unlike the other setters: the verifier keeps the claim list it was started with.
+func SetIdentityClaims(verifierConfig *jwtverify.VerifierConfig, registry configtypes.RPCRegistry) {
+	if !registry.Enabled || registry.Identity.Key == "" {
+		return
+	}
+	verifierConfig.IdentityClaims = registry.Identity.Claims
+}
+
 // SetRevokeClaims sets claims used for access revocation checks on a verifier config made by
 // MakeVerifierConfig. Call it both at startup and on reload.
 func SetRevokeClaims(

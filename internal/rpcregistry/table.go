@@ -95,9 +95,10 @@ type Method struct {
 	GRPCMethod string
 	Target     *Target
 	// Metrics are the calls_total children of the method, nil when the metrics are not initialised.
-	Metrics   *metrics.RPCRegistryMethodMetrics
-	AuthClass AuthClass
-	Timeout   time.Duration
+	Metrics    *metrics.RPCRegistryMethodMetrics
+	AuthClass  AuthClass
+	Credential Credential
+	Timeout    time.Duration
 	// MaxRequestBytes and MaxResponseBytes are the size limits of the call.
 	MaxRequestBytes  int
 	MaxResponseBytes int

@@ -247,6 +247,11 @@ func (h *Handler) onRefreshRebind(
 	if h.reboundChannelsExceedLimit(c, newUser, verified.Subs, cfg) {
 		return centrifuge.RefreshReply{}, RefreshExtra{}, centrifuge.ErrorLimitExceeded
 	}
+	// The identity is signed before the rate limit and the templates are checked, so a signing error changes nothing.
+	kept, registryIdentity, signErr := h.keptCredentials(token, verified, nextClass, claim)
+	if signErr != nil {
+		return centrifuge.RefreshReply{}, RefreshExtra{}, identityFailure(c.ID(), signErr)
+	}
 	oldUser := c.UserID()
 	// An upgrade to a user takes the connect rate limit of that user, the bucket a connect of the user takes. A refused take
 	// is an error of the refresh: nothing has changed yet, so the connection keeps its identity.
@@ -268,7 +273,7 @@ func (h *Handler) onRefreshRebind(
 	}
 	// The new identity is stored before the Core user changes, so a call which overlaps the rebind sees the new class and
 	// token. A failed rebind stores the previous identity back.
-	rec.identity.Store(nextIdentity(prev, originToken, nextClass, claim, h.keptToken(token), verified))
+	rec.identity.Store(nextIdentity(prev, originToken, nextClass, claim, kept, registryIdentity, verified))
 	// The channels of the user go before the identity moves, so the anonymous identity never receives them. A rebind
 	// which Core refuses after this leaves the connection without them: its personal channel comes back on the next refresh
 	// with the same user, and the channels which the client subscribed itself do not, see the known gaps of the README.
@@ -359,7 +364,12 @@ func (h *Handler) refreshSameIdentity(
 		return centrifuge.RefreshReply{}, RefreshExtra{}, centrifuge.ErrorPermissionDenied
 	}
 	identity := tokenIdentityOf(verified)
-	rec.identity.Store(nextIdentity(prev, originToken, class, h.registryConfig().AuthClassClaim, h.keptToken(refreshToken), verified))
+	claim := h.registryConfig().AuthClassClaim
+	kept, registryIdentity, err := h.keptCredentials(refreshToken, verified, class, claim)
+	if err != nil {
+		return centrifuge.RefreshReply{}, RefreshExtra{}, identityFailure(c.ID(), err)
+	}
+	rec.identity.Store(nextIdentity(prev, originToken, class, claim, kept, registryIdentity, verified))
 	h.syncSessionConnection(c, rec, c.UserID(), identity)
 	runTestHook(&testHookRefreshTracked, c)
 	result := h.checkAccess(verified.UserID, identity, accessrevoke.OptionsFromConfig(cfg), "refresh")

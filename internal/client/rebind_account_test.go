@@ -127,7 +127,7 @@ func newAccountTestClient(origin string) (*rebindClientMock, *rebindTestState) {
 		return newRebindTestClient("42", "")
 	}
 	client, state := newRebindTestClientWithToken("", "", "")
-	state.record.identity.Store(nextIdentity(nil, originAnonymous, 0, rebindTestClaim, "", jwtverify.ConnectToken{}))
+	state.record.identity.Store(nextIdentity(nil, originAnonymous, 0, rebindTestClaim, "", nil, jwtverify.ConnectToken{}))
 	return client, state
 }
 

@@ -37,6 +37,11 @@ type Registry struct {
 	// source identifies the content of the registry file the running table was built from. It is
 	// zero when the table does not come from a file.
 	source fileSource
+	// identity is the identity settings of the first prepare, which every later prepare uses in place of its own. The
+	// file checks of a reload then run against the identity the node started with, as the admission keys are read at
+	// start. identitySet is set by the first prepare.
+	identity    configtypes.RPCRegistryIdentity
+	identitySet bool
 	// signalReloads and pollReloads count the reloads by trigger. Nil when the metrics are not initialised.
 	signalReloads *metrics.RPCRegistryReloadMetrics
 	pollReloads   *metrics.RPCRegistryReloadMetrics
@@ -164,6 +169,13 @@ type prepared struct {
 // prepare builds the table for cfg. The caller holds reloadMu. A registry file is read into snap,
 // or read here when snap is nil.
 func (r *Registry) prepare(cfg configtypes.RPCRegistry, snap *fileSnapshot) (*prepared, error) {
+	// The identity is taken from the first prepare and kept, as initAdmission keeps the admission keys. The checks of
+	// the registry file below then never run against an identity which changed on a reload.
+	if !r.identitySet {
+		r.identity = cfg.Identity
+		r.identitySet = true
+	}
+	cfg.Identity = r.identity
 	r.warnAdmissionKeys(cfg)
 	var file configtypes.RPCRegistryFile
 	var source fileSource
@@ -308,6 +320,7 @@ func (r *Registry) buildTable(file configtypes.RPCRegistryFile, old *table) (*ta
 			Target:           target,
 			Metrics:          metrics.NewRPCRegistryMethodMetrics(def.Method),
 			AuthClass:        authClass,
+			Credential:       resolveCredential(def, target.Config, defaults),
 			Timeout:          limits.Timeout,
 			MaxRequestBytes:  limits.MaxRequestBytes,
 			MaxResponseBytes: limits.MaxResponseBytes,

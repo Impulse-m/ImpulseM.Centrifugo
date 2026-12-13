@@ -26,8 +26,9 @@ var (
 	rpcRegistryGRPCMethodRe = regexp.MustCompile(`^/[\w.]+/\w+$`)
 )
 
-// validateRPCRegistry validates the RPC method registry. A disabled registry is not checked. An enabled one
-// is checked in full, including the registry file, so checkconfig covers it.
+// validateRPCRegistry validates the RPC method registry. A disabled registry is not checked, except for its identity
+// settings, which are checked whether or not it is enabled. An enabled one is checked in full, including the registry
+// file, so checkconfig covers it.
 func validateRPCRegistry(c Config) error {
 	err := validateClientRefreshLead(c)
 	if err != nil {
@@ -40,6 +41,10 @@ func validateRPCRegistry(c Config) error {
 	err = validateRPCDedup(c)
 	if err != nil {
 		return fmt.Errorf("in rpc.registry: %w", err)
+	}
+	err = validateRPCRegistryIdentity(c)
+	if err != nil {
+		return err
 	}
 	if !c.RPC.Registry.Enabled {
 		return nil

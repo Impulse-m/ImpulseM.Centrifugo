@@ -7,12 +7,42 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"strings"
 	"testing"
 
 	"github.com/centrifugal/centrifugo/v6/internal/configtypes"
+	"github.com/centrifugal/centrifugo/v6/internal/jwtverify"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestSetIdentityClaims(t *testing.T) {
+	identity := configtypes.RPCRegistryIdentity{
+		Key:    strings.Repeat("k", 32),
+		Kid:    "k1",
+		Claims: []string{"jti", "tenant"},
+	}
+
+	t.Run("set when the registry is enabled and the identity has a key", func(t *testing.T) {
+		verifierConfig := jwtverify.VerifierConfig{}
+		SetIdentityClaims(&verifierConfig, configtypes.RPCRegistry{Enabled: true, Identity: identity})
+		require.Equal(t, []string{"jti", "tenant"}, verifierConfig.IdentityClaims)
+	})
+
+	t.Run("not set when the registry is disabled", func(t *testing.T) {
+		verifierConfig := jwtverify.VerifierConfig{}
+		SetIdentityClaims(&verifierConfig, configtypes.RPCRegistry{Enabled: false, Identity: identity})
+		require.Nil(t, verifierConfig.IdentityClaims)
+	})
+
+	t.Run("not set without a key", func(t *testing.T) {
+		verifierConfig := jwtverify.VerifierConfig{}
+		withoutKey := identity
+		withoutKey.Key = ""
+		SetIdentityClaims(&verifierConfig, configtypes.RPCRegistry{Enabled: true, Identity: withoutKey})
+		require.Nil(t, verifierConfig.IdentityClaims)
+	})
+}
 
 func encodeTestPublicKeyPEM(t *testing.T, pubKey any) string {
 	der, err := x509.MarshalPKIXPublicKey(pubKey)

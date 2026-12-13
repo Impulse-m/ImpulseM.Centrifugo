@@ -400,6 +400,10 @@ func (a *App) reloadFromFile() error {
 		log.Error().Msgf("error reloading: %v", err)
 		return err
 	}
+	if err = config.CheckRPCRegistryIdentityReload(a.container.Config(), newCfg); err != nil {
+		log.Error().Msgf("error reloading: %v", err)
+		return err
+	}
 	if err = reloadConfig(newCfg, a.container, a.proxyMap, a.tokenVerifier, a.subTokenVerifier, a.rpcRegistry); err != nil {
 		log.Error().Msgf("error reloading: %v", err)
 		return err
@@ -863,6 +867,7 @@ func reloadConfig(
 	}
 	confighelpers.SetRevokeClaims(&verifierConfig, newCfg.TokenRevoke, newCfg.UserTokensInvalidate)
 	confighelpers.SetAuthClassClaim(&verifierConfig, newCfg.RPC.Registry)
+	// SetIdentityClaims is not called here: the identity claim list is set at start only.
 	confighelpers.SetIgnoreSubscriptionClaims(&verifierConfig, newCfg.Client)
 	applyTokenVerifier, discardTokenVerifier, err := tokenVerifier.PrepareReload(verifierConfig)
 	if err != nil {

@@ -101,21 +101,21 @@ func waitUntilUnix(t *testing.T, exp int64) {
 }
 
 func TestNextIdentityKeepsTokenExpiry(t *testing.T) {
-	identity := nextIdentity(nil, originToken, rpcregistry.AuthClassAuthenticated, "", "tok", jwtverify.ConnectToken{
+	identity := nextIdentity(nil, originToken, rpcregistry.AuthClassAuthenticated, "", "tok", nil, jwtverify.ConnectToken{
 		UserID:   "42",
 		TokenExp: 1700000000,
 		ExpireAt: 1800000000,
 	})
 	require.Equal(t, int64(1700000000), identity.exp)
 
-	identity = nextIdentity(nil, originToken, rpcregistry.AuthClassAuthenticated, "", "tok", jwtverify.ConnectToken{
+	identity = nextIdentity(nil, originToken, rpcregistry.AuthClassAuthenticated, "", "tok", nil, jwtverify.ConnectToken{
 		UserID:   "42",
 		TokenExp: 1800000000,
 		ExpireAt: 1700000000,
 	})
 	require.Equal(t, int64(1800000000), identity.exp)
 
-	identity = nextIdentity(nil, originToken, rpcregistry.AuthClassAuthenticated, "", "", jwtverify.ConnectToken{
+	identity = nextIdentity(nil, originToken, rpcregistry.AuthClassAuthenticated, "", "", nil, jwtverify.ConnectToken{
 		UserID:   "42",
 		TokenExp: 1800000000,
 	})

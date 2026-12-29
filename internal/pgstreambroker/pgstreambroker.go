@@ -400,7 +400,7 @@ func NewPostgresStreamBroker(n *centrifuge.Node, conf PostgresStreamBrokerConfig
 		if err != nil {
 			return nil, fmt.Errorf("postgres stream broker: TLS config: %w", err)
 		}
-		poolConfig.ConnConfig.TLSConfig = tlsCfg
+		tools.SetPostgresTLS(poolConfig, tlsCfg)
 	}
 
 	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
@@ -428,7 +428,7 @@ func NewPostgresStreamBroker(n *centrifuge.Node, conf PostgresStreamBrokerConfig
 				}
 				return nil, fmt.Errorf("postgres stream broker: replica TLS config: %w", err)
 			}
-			rcfg.ConnConfig.TLSConfig = tlsCfg
+			tools.SetPostgresTLS(rcfg, tlsCfg)
 		}
 		rp, err := pgxpool.NewWithConfig(ctx, rcfg)
 		if err != nil {
@@ -478,7 +478,7 @@ func NewPostgresStreamBroker(n *centrifuge.Node, conf PostgresStreamBrokerConfig
 					cancelFunc()
 					return nil, fmt.Errorf("postgres stream broker: notify TLS config: %w", err)
 				}
-				nCfg.ConnConfig.TLSConfig = tlsCfg
+				tools.SetPostgresTLS(nCfg, tlsCfg)
 			}
 			nPool, err := pgxpool.NewWithConfig(ctx, nCfg)
 			if err != nil {

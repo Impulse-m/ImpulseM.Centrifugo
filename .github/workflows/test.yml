@@ -71,7 +71,8 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     strategy:
       matrix:
-        go-version: [1.27.3]
+        # The same version as the go line of go.mod, which the released images are built with.
+        go-version: [1.27.5]
     env:
       # Race-enabled test binaries sleep 1s at exit waiting for late race
       # reports by default; races during tests still fail them.

@@ -192,7 +192,7 @@ func TestTTLCacheGetStale(t *testing.T) {
 	cache := NewTTLCache(ttl)
 	t.Cleanup(func() { _ = cache.Stop() })
 
-	_, err := cache.GetStale("kid", time.Minute)
+	_, err := cache.GetStale("kid", time.Minute, 0)
 	require.ErrorIs(t, err, ErrCacheNotFound)
 
 	require.NoError(t, cache.Add("kid", &JWK{JWK: &jwk.JWK{Kid: "kid"}}))
@@ -201,7 +201,7 @@ func TestTTLCacheGetStale(t *testing.T) {
 		return errors.Is(err, ErrCacheNotFound)
 	}, 10*ttl, ttl/20)
 
-	key, err := cache.GetStale("kid", time.Minute)
+	key, err := cache.GetStale("kid", time.Minute, 0)
 	require.NoError(t, err)
 	require.Equal(t, "kid", key.Kid)
 	key, err = cache.Get("kid")
@@ -219,7 +219,7 @@ func TestTTLCacheCleanupKeepsUsedItems(t *testing.T) {
 	require.NoError(t, cache.Add("unused", &JWK{JWK: &jwk.JWK{Kid: "unused"}}))
 
 	require.Eventually(t, func() bool {
-		if _, err := cache.GetStale("used", 0); err != nil {
+		if _, err := cache.GetStale("used", 0, 0); err != nil {
 			t.Errorf("unexpected error: %v", err)
 			return true
 		}

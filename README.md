@@ -22,7 +22,7 @@ Linux archives for `amd64` and `arm64` are attached to each [GitHub Release](htt
 * [RPC method registry](#rpc-method-registry).
 * [Per-namespace engines and custom controller](#per-namespace-engines-and-custom-controller).
 * [Operation rate limits](#operation-rate-limits) and [bandwidth optimizations](#bandwidth-optimizations).
-* [Unsubscribe codes](#unsubscribe-codes), [singleflight](#singleflight), [shared position sync](#shared-position-sync), [refresh lead](#refresh-lead), [message batching](#message-batching) and the [JWKS response size limit](#jwks-response-size-limit).
+* [Unsubscribe codes](#unsubscribe-codes), [singleflight](#singleflight), [shared position sync](#shared-position-sync), [refresh lead](#refresh-lead), [message batching](#message-batching), the [JWKS response size limit](#jwks-response-size-limit) and the [JWKS stale key age](#jwks-stale-key-age).
 * Not yet implemented: [see the list](#not-implemented-yet).
 
 ## Fork features
@@ -72,6 +72,10 @@ Per-connection, per-user and Redis-backed per-user limits on client operations, 
 ### JWKS response size limit
 
 JWKS responses are read up to 1 MiB per key set, so a larger body cannot exhaust memory. [Details](docs/fork-options.md#jwks-response-size-limit).
+
+### JWKS stale key age
+
+`jwks_stale_max_age` of a token config limits how long a key of its JWKS endpoint is used while the endpoint can't be reached, so a key revoked during an outage stops being accepted. Off by default. [Details](docs/fork-options.md#jwks-stale-key-age).
 
 ### Ignore token subscription claims
 

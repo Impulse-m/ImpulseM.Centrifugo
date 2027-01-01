@@ -22,7 +22,8 @@ const (
 	// _defaultTTL is how long fetched keys are kept: a key removed from the
 	// JWKS endpoint - retired, or compromised - stops being accepted at most
 	// this long after. A fetch per TTL is cheap; an endpoint which can't be
-	// reached does not expire keys, see _defaultStaleRetryInterval.
+	// reached does not expire keys, see _defaultStaleRetryInterval, unless
+	// WithStaleMaxAge limits their age.
 	_defaultTTL = 5 * time.Minute
 	// _defaultStaleRetryInterval is how often an expired key is fetched again
 	// while the JWKS endpoint can't be reached and the key keeps being used.
@@ -69,6 +70,7 @@ type Manager struct {
 	group    singleflight.Group
 
 	staleRetryInterval time.Duration
+	staleMaxAge        time.Duration
 	refetchInterval    time.Duration
 
 	fetchedMu sync.Mutex
@@ -186,11 +188,17 @@ func (m *Manager) FetchKey(ctx context.Context, kid string, tokenVars map[string
 	// Keys expire from the cache to pick up keys removed from the JWKS
 	// endpoint. When the endpoint can't tell, as it can't be reached or
 	// returns an error, keep using the key fetched before: an unavailable
-	// endpoint must not fail verification of the tokens it issued.
+	// endpoint must not fail verification of the tokens it issued. With a
+	// stale max age, that holds until the key reaches it: a key may have been
+	// removed from the endpoint during the outage.
 	if m.useCache {
-		if key, staleErr := m.cache.GetStale(cacheKey, m.staleRetryInterval); staleErr == nil {
+		key, staleErr := m.cache.GetStale(cacheKey, m.staleRetryInterval, m.staleMaxAge)
+		if staleErr == nil {
 			log.Warn().Err(err).Str("kid", kid).Msg("error fetching JWKS, using previously fetched key")
 			return key, nil
+		}
+		if errors.Is(staleErr, ErrCacheKeyTooOld) {
+			return nil, fmt.Errorf("%w: %w; the previously fetched key is older than %s", ErrUnavailable, err, m.staleMaxAge)
 		}
 	}
 	return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)

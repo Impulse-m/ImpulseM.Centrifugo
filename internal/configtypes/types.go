@@ -70,6 +70,9 @@ type Token struct {
 
 	// MLDSAPublicKeys is a list of static ML-DSA public keys used to validate ML-DSA signed tokens.
 	MLDSAPublicKeys MLDSAPublicKeys `mapstructure:"mldsa_public_keys" json:"mldsa_public_keys" envconfig:"mldsa_public_keys" yaml:"mldsa_public_keys" toml:"mldsa_public_keys" expose:"full" doc:"A list of static ML-DSA public keys (RFC 9964) used to validate ML-DSA signed tokens."`
+
+	// JWKSStaleMaxAge limits how long a key of jwks_public_endpoint is still used while the endpoint can't be reached.
+	JWKSStaleMaxAge Duration `mapstructure:"jwks_stale_max_age" json:"jwks_stale_max_age" envconfig:"jwks_stale_max_age" yaml:"jwks_stale_max_age" toml:"jwks_stale_max_age" doc:"How long after its fetch a key of jwks_public_endpoint is still used while the JWKS endpoint can't be reached, for example <<1h>>. A key older than this is refused, so a key revoked during an outage stops being accepted. Zero means no limit. Values below 5 minutes behave as 5 minutes, the lifetime of a fetched key."`
 }
 
 // SubscriptionToken can be used to set custom configuration for subscription tokens.

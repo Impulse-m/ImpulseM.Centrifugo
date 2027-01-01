@@ -620,6 +620,12 @@ func validateTokens(cfg Config) error {
 	if err := validateMLDSAPublicKeys("client.subscription_token", cfg.Client.SubscriptionToken.Token); err != nil {
 		return err
 	}
+	if err := validateJWKSStaleMaxAge("client.token", cfg.Client.Token); err != nil {
+		return err
+	}
+	if err := validateJWKSStaleMaxAge("client.subscription_token", cfg.Client.SubscriptionToken.Token); err != nil {
+		return err
+	}
 	return nil
 }
 

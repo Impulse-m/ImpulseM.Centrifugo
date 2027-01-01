@@ -33,6 +33,17 @@ Singleflight for `History`, `Presence` and `PresenceStats` (`singleflight.enable
 
 JWKS responses are read up to 1 MiB per key set. A larger body fails that load with an error, so the node keeps the key set it has. This is a defect fix on by default (unbounded memory from a remote endpoint), and it has no key.
 
+## JWKS stale key age
+
+`client.token.jwks_stale_max_age` and `client.subscription_token.jwks_stale_max_age`, for example `"1h"`, limit how long a key fetched from the `jwks_public_endpoint` of that token section is still used while the endpoint can't be reached or its answer can't be used. Each section has its own value: a separate subscription token config does not inherit it.
+
+  * Without it, a fetched key is used for as long as the endpoint stays down, so a key revoked during an outage is still accepted until the endpoint answers again.
+  * At the limit, new connections, refreshes and subscriptions which carry a token get a temporary error, and clients retry. Open connections stay until their token has to be verified again.
+  * An outage longer than the limit keeps clients out, so set the limit above the longest outage you accept.
+  * Values below 5 minutes behave as 5 minutes, the lifetime of a fetched key in the cache.
+  * Off by default: zero means no limit.
+  * A config reload applies it. A reload also starts with an empty key cache, with or without this option, so it drops stale keys at once. Until the endpoint answers again, no token can be verified then.
+
 ## Ignore token subscription claims
 
 `client.ignore_token_subscription_claims: true` makes the node ignore the `channels` and `subs` claims of connection tokens. They give no server-side subscriptions, and their channels are not checked against the node's namespaces. A token made for nodes that declare namespaces, and that subscribe its channels, then also connects to a node without those namespaces, such as an RPC-only node, instead of failing with `102 unknown channel`. The signature, `exp`, `nbf`, issuer, audience and every other claim are verified as usual. Subscription tokens are not affected. Off by default. A config reload applies it.

@@ -763,6 +763,10 @@ These figures are calculated, not measured. When the memory reaches `rpc.registr
 * Choose the smallest read which serves the links of the fleet. The bound follows the largest read the fleet accepts, `max_response_bytes`, and not the one an honest client asks for.
 * Set `rpc.registry.memory_watermark_bytes`. Without it nothing bounds the sum of the queues of a node.
 * Bound the connections. `client.user_connection_limit` bounds those of one user on one node, and the connect buckets of `client.rate_limit.user_command` or `client.rate_limit.redis_user_command` bound how fast a user replaces them. They do not apply to a connection without a user: only `client.connection_limit` and `client.connection_rate_limit` do, for the whole node. All of them are off by default.
+  * A connection over `client.user_connection_limit` is closed with 3504 (connection limit). The code is terminal: a client does not reconnect by itself. The client pool reports the error and opens a new connection after a backoff.
+  * The limit is counted on each node, whatever the engine, so a user can have that many connections on every node.
+  * A connection whose client is gone counts until the server notices it, which takes up to `ping_interval + pong_timeout`. Leave room for the connections which replace it, or a client which changes its network is refused.
+  * A connect over the connect buckets is answered with 111 (too many requests), which is temporary: a client tries again after its backoff.
 * Do not offer large replies to anonymous connections.
 
 ### Fleet rules

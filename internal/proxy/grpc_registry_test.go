@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/mem"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 )
@@ -327,18 +328,41 @@ func TestBytesCodecPassesBytesAndCopiesOnUnmarshal(t *testing.T) {
 	raw := []byte("abc")
 	marshaled, err := codec.Marshal(raw)
 	require.NoError(t, err)
-	require.Equal(t, raw, marshaled)
+	require.Equal(t, raw, marshaled.Materialize())
 	marshaled, err = codec.Marshal(&raw)
 	require.NoError(t, err)
-	require.Equal(t, raw, marshaled)
+	require.Equal(t, raw, marshaled.Materialize())
 
+	// A reply arrives in several buffers, which gRPC reuses after the call.
 	var out []byte
-	src := []byte("xyz")
+	first := []byte("xy")
+	second := []byte("z")
+	src := mem.BufferSlice{mem.SliceBuffer(first), mem.SliceBuffer(second)}
 	require.NoError(t, codec.Unmarshal(src, &out))
-	src[0] = '!'
+	first[0] = '!'
+	second[0] = '!'
 	require.Equal(t, []byte("xyz"), out)
+
+	require.NoError(t, codec.Unmarshal(nil, &out))
+	require.Empty(t, out)
 
 	_, err = codec.Marshal("text")
 	require.Error(t, err)
 	require.Error(t, codec.Unmarshal(src, raw))
+}
+
+func TestBytesCodecCopiesAReplyOnce(t *testing.T) {
+	// 64 buffers of 16 KiB, as a 1 MiB reply arrives.
+	src := make(mem.BufferSlice, 64)
+	for i := range src {
+		src[i] = mem.SliceBuffer(make([]byte, 16*1024))
+	}
+	var out []byte
+	allocs := testing.AllocsPerRun(20, func() {
+		if err := (bytesCodec{}).Unmarshal(src, &out); err != nil {
+			t.Fatal(err)
+		}
+	})
+	require.Len(t, out, 1024*1024)
+	require.LessOrEqual(t, allocs, 1.0)
 }

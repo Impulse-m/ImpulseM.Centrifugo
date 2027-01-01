@@ -105,7 +105,7 @@ func CallRegistryMethod(ctx context.Context, m *rpcregistry.Method, call Registr
 		m.GRPCMethod,
 		call.Data,
 		&out,
-		grpc.ForceCodec(bytesCodec{}),
+		grpc.ForceCodecV2(bytesCodec{}),
 		grpc.MaxCallRecvMsgSize(maxResponseBytes),
 		grpc.Trailer(&trailer),
 	)

@@ -81,7 +81,7 @@ func TestValidateMLDSAPublicKeys(t *testing.T) {
 				{KID: "k1", PublicKey: pem},
 			},
 			subscriptionTok: true,
-			wantErr:         "in client.subscription_token.token: mldsa_public_keys[1]: duplicate kid \"k1\"",
+			wantErr:         "in client.subscription_token: mldsa_public_keys[1]: duplicate kid \"k1\"",
 		},
 	}
 	for _, tt := range tests {

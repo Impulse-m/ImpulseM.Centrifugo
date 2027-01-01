@@ -1,6 +1,6 @@
 module github.com/centrifugal/centrifugo/v6
 
-go 1.27.0
+go 1.27.5
 
 require (
 	cloud.google.com/go/pubsub/v2 v2.8.1

@@ -8,19 +8,42 @@ ML-DSA is not available under the Go FIPS 140-3 module v1.0.0: keys fail to pars
 
 ## Static keys
 
-Set `mldsa_public_keys` on `client.token`, and on `client.subscription_token.token` for subscription tokens:
+Set `mldsa_public_keys` on `client.token`:
 
 ```json
-"mldsa_public_keys": [
-  {"kid": "2026-12", "public_key": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----"}
-]
+{
+  "client": {
+    "token": {
+      "mldsa_public_keys": [
+        {"kid": "2026-12", "public_key": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----"}
+      ]
+    }
+  }
+}
 ```
+
+Subscription tokens are verified with the keys of `client.token`, unless they have a config of their own. For separate keys, turn on `client.subscription_token.enabled` and set `mldsa_public_keys` directly on `client.subscription_token`:
+
+```json
+{
+  "client": {
+    "subscription_token": {
+      "enabled": true,
+      "mldsa_public_keys": [
+        {"kid": "s1", "public_key": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----"}
+      ]
+    }
+  }
+}
+```
+
+There is no `token` object under `client.subscription_token`. Keys set under one are not loaded, and the server only logs a warning about the unknown key. `centrifugo checkconfig --strict` fails on it.
 
 * `public_key` is a PEM PKIX `PUBLIC KEY` of ML-DSA-44, ML-DSA-65 or ML-DSA-87. Any other key is a config error naming the index and the kid.
 * `kid` is required when more than one key is configured, and must be unique in the list. A `kid` which `ed25519_public_keys` uses is refused too.
 * A token selects its key by the `kid` header. A token without `kid` is accepted only when exactly one ML-DSA key is configured, and a single key without `kid` is selected by any `kid`.
 * An ML-DSA key can not be combined with `jwks_public_endpoint`.
-* The environment variable is the JSON array: `CENTRIFUGO_CLIENT_TOKEN_MLDSA_PUBLIC_KEYS`.
+* The environment variable is the JSON array: `CENTRIFUGO_CLIENT_TOKEN_MLDSA_PUBLIC_KEYS`, and `CENTRIFUGO_CLIENT_SUBSCRIPTION_TOKEN_MLDSA_PUBLIC_KEYS` for separate subscription keys.
 * Startup logs `enabled ML-DSA verifiers` with the number of keys. Reload swaps the keys with the rest of the token config.
 
 ## JWKS keys of type AKP

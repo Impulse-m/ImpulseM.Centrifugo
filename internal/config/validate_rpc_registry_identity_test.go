@@ -208,14 +208,14 @@ func TestValidateRPCRegistryIdentity(t *testing.T) {
 			modify: func(cfg *Config) {
 				cfg.Client.SubscriptionToken.Token.HMACSecretKey = identityTestKey
 			},
-			wantErr: "rpc.registry.identity.key: must differ from client.subscription_token.token.hmac_secret_key",
+			wantErr: "rpc.registry.identity.key: must differ from client.subscription_token.hmac_secret_key",
 		},
 		{
 			name: "key equal to subscription token hmac_previous_secret_key",
 			modify: func(cfg *Config) {
 				cfg.Client.SubscriptionToken.Token.HMACPreviousSecretKey = identityTestKey
 			},
-			wantErr: "rpc.registry.identity.key: must differ from client.subscription_token.token.hmac_previous_secret_key",
+			wantErr: "rpc.registry.identity.key: must differ from client.subscription_token.hmac_previous_secret_key",
 		},
 		{
 			name: "key equal to shared poll hmac_secret_key",

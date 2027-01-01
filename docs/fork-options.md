@@ -38,7 +38,7 @@ JWKS responses are read up to 1 MiB per key set. A larger body fails that load w
 `client.token.jwks_stale_max_age` and `client.subscription_token.jwks_stale_max_age`, for example `"1h"`, limit how long a key fetched from the `jwks_public_endpoint` of that token section is still used while the endpoint can't be reached or its answer can't be used. Each section has its own value: a separate subscription token config does not inherit it.
 
   * Without it, a fetched key is used for as long as the endpoint stays down, so a key revoked during an outage is still accepted until the endpoint answers again.
-  * At the limit, new connections, refreshes and subscriptions which carry a token get a temporary error, and clients retry. Open connections stay until their token has to be verified again.
+  * At the limit, new connections, refreshes and subscriptions which carry a token get a temporary error, and clients retry. Open connections stay until their token has to be verified again. From then on the node is like one which has just started: a token which needs a key makes it ask the endpoint again, one fetch at a time per endpoint, so it recovers as soon as the endpoint does.
   * An outage longer than the limit keeps clients out, so set the limit above the longest outage you accept.
   * Values below 5 minutes behave as 5 minutes, the lifetime of a fetched key in the cache.
   * Off by default: zero means no limit.

@@ -144,8 +144,8 @@ func (tc *TTLCache) Get(cacheKey string) (*JWK, error) {
 // GetStale gets item by cacheKey even if it expired, and lets Get find it for
 // retryAfter more. Used when the key can't be fetched again, so that the next
 // attempt to fetch it comes after retryAfter rather than on every Get. An item
-// added maxAge ago or earlier is refused with ErrCacheKeyTooOld, and retryAfter
-// is cut so that Get does not find it after that. Zero maxAge means no limit.
+// added maxAge ago or earlier is refused with ErrCacheKeyTooOld, and a younger
+// one is not kept for Get past that age. Zero maxAge means no limit.
 func (tc *TTLCache) GetStale(cacheKey string, retryAfter, maxAge time.Duration) (*JWK, error) {
 	tc.mu.RLock()
 	item, ok := tc.items[cacheKey]

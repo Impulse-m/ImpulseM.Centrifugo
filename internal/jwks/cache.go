@@ -23,9 +23,8 @@ type Cache interface {
 	ReplacePrefix(prefix string, keys map[string]*JWK) error
 	Get(cacheKey string) (*JWK, error)
 	// GetStale gets the key even if it expired, and lets Get find it for
-	// retryAfter more. A key added maxAge ago or earlier is not returned, with
-	// ErrCacheKeyTooOld, and Get does not find it after that either. Zero maxAge
-	// means no limit.
+	// retryAfter more, but not past the age of maxAge. A key which reached that
+	// age is refused with ErrCacheKeyTooOld. Zero maxAge means no limit.
 	GetStale(cacheKey string, retryAfter, maxAge time.Duration) (*JWK, error)
 	Len() (int, error)
 	// Stop stops the background work of the cache. The cache stays usable after it.

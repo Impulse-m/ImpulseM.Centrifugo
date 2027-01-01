@@ -651,8 +651,9 @@ The SDK column is one frame drain, `⌈min(R + E, client.queue_max_size) ÷ S⌉
 | (a) S 125000 B/s, R 262144, queue 855040 (about 0.82 MiB) | 43 s / 11 s: ⌈(855040 + 4194304) ÷ 125000⌉ = 41 s, + 2 s; ⌈(855040 + 262144) ÷ 125000⌉ = 9 s, + 2 s | 36 s / 8 s: ⌈4194304 ÷ 125000⌉ = 34 s, + 2 s; ⌈262144 ÷ 125000⌉ = 3 s, + 2 s = 5 s, raised to the 8 s floor | 5 s: ⌈263168 ÷ 125000⌉ = 3 s, + 2 s | yes: 25 s + 10 s ≥ 5 s |
 | (b) S 32000 B/s, R 1048576, queue 4263936 | 267 s / 144 s: ⌈(4263936 + 4194304) ÷ 32000⌉ = 265 s, + 2 s; ⌈(4263936 + 262144) ÷ 32000⌉ = 142 s, + 2 s | 134 s / 11 s: ⌈4194304 ÷ 32000⌉ = 132 s, + 2 s; ⌈262144 ÷ 32000⌉ = 9 s, + 2 s | 35 s: ⌈1049600 ÷ 32000⌉ = 33 s, + 2 s | yes: 150 s + 10 s ≥ 35 s |
 | (c) S 1250000 B/s, R 4194304, queue 12651520 | 16 s / 13 s: ⌈(12651520 + 4194304) ÷ 1250000⌉ = 14 s, + 2 s; ⌈(12651520 + 262144) ÷ 1250000⌉ = 11 s, + 2 s | 8 s / 8 s: ⌈4194304 ÷ 1250000⌉ = 4 s, + 2 s = 6 s, raised to the 8 s floor; ⌈262144 ÷ 1250000⌉ = 1 s, + 2 s = 3 s, raised to the 8 s floor | 6 s: ⌈4195328 ÷ 1250000⌉ = 4 s, + 2 s | yes: 25 s + 10 s ≥ 6 s |
+| (d) S 32000 B/s, R 262144, queue 591872 | 152 s / 29 s: ⌈(591872 + 4194304) ÷ 32000⌉ = 150 s, + 2 s; ⌈(591872 + 262144) ÷ 32000⌉ = 27 s, + 2 s | 134 s / 11 s: ⌈4194304 ÷ 32000⌉ = 132 s, + 2 s; ⌈262144 ÷ 32000⌉ = 9 s, + 2 s | 11 s: ⌈263168 ÷ 32000⌉ = 9 s, + 2 s | yes: 25 s + 10 s ≥ 11 s |
 
-`client.ping_interval` must stay above the key-off pong timeout of its row as well as the key-on one. For profile (a) it is 45 s with the key off and 4 MiB, 40 s with the key on and 4 MiB, and 25 s otherwise. For profile (b) it is 270 s with the key off and 4 MiB, and 150 s otherwise. For profile (c) it is 25 s in every row.
+`client.ping_interval` must stay above the key-off pong timeout of its row as well as the key-on one. For profile (a) it is 45 s with the key off and 4 MiB, 40 s with the key on and 4 MiB, and 25 s otherwise. For profile (b) it is 270 s with the key off and 4 MiB, and 150 s otherwise. For profile (c) it is 25 s in every row. For profile (d) it is 160 s with the key off and 150 s with the key on at 4 MiB, and 35 s with the key off and 25 s with the key on at 256 KiB.
 
 The pong timeout starts when the ping is written. The send buffer, not the queue, bounds the server-side wait for the ping, and client receive and decode time are outside that bound. For profile (b), with `client.ping_interval` at 150 s, server-side dead-peer detection is between 134 s and 284 s after a peer stops answering with the key on and 4 MiB, and between 11 s and 161 s with the key on and 256 KiB. With the key off it is between 144 s and 294 s at 256 KiB, and between 267 s and 537 s at 4 MiB with `client.ping_interval` at 270 s.
 
@@ -725,6 +726,44 @@ Dead peers are detected between `pong_timeout` and `ping_interval + pong_timeout
 | `client.pong_timeout` | key off: 13s at 256 KiB, 16s at 4 MiB; key on: 8s (the floor) | key off: ⌈(12651520 + SNDBUF) ÷ 1250000⌉ + 2 s, 11 s + 2 s = 13 s or 14 s + 2 s = 16 s; key on: ⌈SNDBUF ÷ 1250000⌉ + 2 s, at least 8 s, so 3 s raised to 8 s or 6 s raised to 8 s |
 | `client.ping_interval` | 25s | greater than the pong timeout |
 | Java SDK `maxServerPingDelay`, releases before the watchdog change | 13s at 256 KiB, 16s at 4 MiB (key off) | the default 10s is too short; the watchdog release needs 6 s, which the default covers |
+
+**(d) Many clients on slow links: 256 KiB parts and 256 KiB reads, one at a time, on the node of (b).** Inputs: as in (b), with `P` = 262144, `R` = 262144 and `W` = 1. One connection holds about a sixth of the memory it can hold in (b), see [Clients which do not read](#clients-which-do-not-read). The price is up to four times as many calls for the same bytes.
+
+| Key | Value | Arithmetic |
+|---|---|---|
+| `max_request_bytes`, write | 263168 | 262144 + 1024 |
+| `max_request_bytes`, read | 1024 | `E` |
+| `max_response_bytes`, read | 263168 | 262144 + 1024 |
+| `max_response_bytes`, write | 1024 | `E` |
+| `websocket.message_size_limit` | 264192 | 263168 + 1024 |
+| `client.concurrency` | 2 | 1 + 1 |
+| `client.queue_max_size` | 591872 | 2 × 263168 + 65536 |
+| `websocket.write_timeout` | 9s | 263168 ÷ 32000 = 8.2, rounded up |
+| `response_size_hint` on reads | `request_field` 2 (example field), `overhead_bytes` 1024 | the full bound from `h` = 262144 |
+| `rpc.registry.max_inflight_bytes` | 268435456 (256 MiB) | as in (b) |
+| `rpc.registry.memory_watermark_bytes` | 1288490189 (1.2 GiB) | as in (b) |
+| `client.max_messages_in_frame` | 1 | each reply leaves in its own frame |
+| `client.pong_timeout` | key off: 29s at 256 KiB, 152s at 4 MiB; key on: 11s at 256 KiB, 134s at 4 MiB | key off: ⌈(591872 + SNDBUF) ÷ 32000⌉ + 2 s, 27 s + 2 s = 29 s or 150 s + 2 s = 152 s; key on: ⌈SNDBUF ÷ 32000⌉ + 2 s, 9 s + 2 s = 11 s or 132 s + 2 s = 134 s |
+| `client.ping_interval` | 35s with the key off at 256 KiB, 160s at 4 MiB; 25s with the key on at 256 KiB, 150s at 4 MiB | greater than the pong timeout |
+| Java SDK `maxServerPingDelay`, releases before the watchdog change | 29s at 256 KiB, 152s at 4 MiB (key off) | the key-off pong figure; the watchdog release needs 11 s, which the default 10s covers with `ping_interval` 25 s |
+
+### Clients which do not read
+
+A reply leaves `max_inflight_bytes` when it is handed to its connection. After that it waits in the queue and in the socket write. A client which does not read holds that memory until the blocked write fails at `websocket.write_timeout`: at most the full queue, the reply being written and its frame, `client.queue_max_size + 2 × (R + E)`.
+
+| Profile | One connection holds at most | For | Connections which fill 1 GiB |
+|---|---|---|---|
+| (a) | 1381376 bytes (1.3 MiB) | 3 s | 777 |
+| (b) | 6363136 bytes (6.1 MiB) | 33 s | 168 |
+| (c) | 21042176 bytes (20.1 MiB) | 4 s | 51 |
+| (d) | 1118208 bytes (1.1 MiB) | 9 s | 960 |
+
+These figures are calculated, not measured. When the memory reaches `rpc.registry.memory_watermark_bytes`, the calls of every client are refused. So:
+
+* Choose the smallest read which serves the links of the fleet. The bound follows the largest read the fleet accepts, `max_response_bytes`, and not the one an honest client asks for.
+* Set `rpc.registry.memory_watermark_bytes`. Without it nothing bounds the sum of the queues of a node.
+* Bound the connections. `client.user_connection_limit` bounds those of one user on one node, and the connect buckets of `client.rate_limit.user_command` or `client.rate_limit.redis_user_command` bound how fast a user replaces them. They do not apply to a connection without a user: only `client.connection_limit` and `client.connection_rate_limit` do, for the whole node. All of them are off by default.
+* Do not offer large replies to anonymous connections.
 
 ### Fleet rules
 

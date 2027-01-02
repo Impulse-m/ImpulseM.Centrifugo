@@ -135,7 +135,7 @@ func TestNamespaceEnginesNilReceiver(t *testing.T) {
 
 	require.NoError(t, engines.create(nil, nil))
 	require.NoError(t, engines.run(nil))
-	engines.close()
+	engines.close(context.Background())
 }
 
 func TestNamespaceEnginesRouting(t *testing.T) {
@@ -280,7 +280,7 @@ func TestNamespaceEnginesPublishReachesNamedBroker(t *testing.T) {
 	require.NoError(t, engines.run(node))
 	t.Cleanup(func() {
 		_ = node.Shutdown(context.Background())
-		engines.close()
+		engines.close(context.Background())
 	})
 
 	ctx := context.Background()
@@ -317,36 +317,29 @@ func (b *closeRecordingBroker) Close(_ context.Context) error {
 	return nil
 }
 
-func TestNamespaceEnginesCloseOnShutdown(t *testing.T) {
+// The named engines are closed by a stop step, which also runs when the application fails before its services run.
+func TestNamespaceEnginesClosedWhenStartFails(t *testing.T) {
+	a := &App{lifecycle: newLifecycle(), serviceCancel: func() {}, ingestCancel: func() {}}
+	a.engines = &namespaceEngines{brokers: map[string]centrifuge.Broker{}}
+	a.engines.closeOnStop(a.lifecycle)
+	// The broker is created after the step is registered, as create does.
 	broker := &closeRecordingBroker{closed: make(chan struct{})}
-	engines := &namespaceEngines{
-		brokers:      map[string]centrifuge.Broker{"alpha": broker},
-		closeTimeout: time.Second,
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- engines.service().Run(ctx)
-	}()
+	a.engines.brokers["alpha"] = broker
 
-	select {
-	case <-broker.closed:
-		t.Fatal("broker closed before the service context is done")
-	case <-time.After(50 * time.Millisecond):
-	}
+	a.cleanupFailedNew()
 
-	cancel()
-	select {
-	case err := <-errCh:
-		require.ErrorIs(t, err, context.Canceled)
-	case <-time.After(5 * time.Second):
-		t.Fatal("service did not return after the context is done")
-	}
 	select {
 	case <-broker.closed:
 	default:
-		t.Fatal("broker not closed when the service stopped")
+		t.Fatal("broker not closed when the start failed")
 	}
+}
+
+func TestNamespaceEnginesCloseOnStopWithoutEngines(t *testing.T) {
+	lifecycle := newLifecycle()
+	var engines *namespaceEngines
+	engines.closeOnStop(lifecycle)
+	require.Empty(t, lifecycle.takeStopSteps())
 }
 
 func TestNamespaceEnginesBrokerNoAllocs(t *testing.T) {

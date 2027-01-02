@@ -88,7 +88,7 @@ func TestNamespaceEnginesRedisIntegration(t *testing.T) {
 	goroutinesRunning := runtime.NumGoroutine()
 	t.Cleanup(func() {
 		_ = node.Shutdown(ctx)
-		engines.close()
+		engines.close(context.Background())
 	})
 
 	// A second node with a broker on the iso prefix stands for a subscriber of iso:x: it receives each
@@ -180,7 +180,7 @@ func newJoinTestNode(t *testing.T, cfgContainer *config.Container) (*centrifuge.
 	require.NoError(t, engines.run(node))
 	t.Cleanup(func() {
 		_ = node.Shutdown(context.Background())
-		engines.close()
+		engines.close(context.Background())
 	})
 	return node, engines
 }

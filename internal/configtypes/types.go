@@ -487,7 +487,7 @@ type Client struct {
 	// ConnectionRateLimit is a maximum number of connections per second Centrifugo node can accept.
 	ConnectionRateLimit int `mapstructure:"connection_rate_limit" json:"connection_rate_limit" envconfig:"connection_rate_limit" yaml:"connection_rate_limit" toml:"connection_rate_limit" doc:"Maximum number of new client connections per second this node will accept. Zero means no rate limit."`
 	// RateLimit configures client command rate limits.
-	RateLimit RateLimit `mapstructure:"rate_limit" json:"rate_limit" envconfig:"rate_limit" yaml:"rate_limit" toml:"rate_limit" doc:"Rate limits for client commands."`
+	RateLimit RateLimit `mapstructure:"rate_limit" json:"rate_limit" envconfig:"rate_limit" yaml:"rate_limit" toml:"rate_limit" doc:"Rate limits for client commands: per connection, per user on a node and per user in the whole cluster, for each kind of operation, and a limit of protocol errors."`
 	// ConnectIncludeServerTime allows to include server time in connect reply of client protocol.
 	ConnectIncludeServerTime bool `mapstructure:"connect_include_server_time" json:"connect_include_server_time" envconfig:"connect_include_server_time" yaml:"connect_include_server_time" toml:"connect_include_server_time" doc:"Includes the current server Unix time in the connect reply sent to clients."`
 	// ReplyIncludeServerTime allows to include server time in replies to client commands.

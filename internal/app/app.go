@@ -461,12 +461,10 @@ func (a *App) setupEngines() error {
 	if err != nil {
 		return a.fatal(err, "configure engines error")
 	}
+	a.engines.closeOnStop(a.lifecycle)
 	err = a.engines.create(a.node, a.container)
 	if err != nil {
 		return a.fatal(err, "create namespace engines error")
-	}
-	if a.engines != nil {
-		a.services.Register(a.engines.service())
 	}
 	err = a.configureMapBroker()
 	if err != nil {

@@ -4,14 +4,12 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/centrifugal/centrifugo/v6/internal/config"
 	"github.com/centrifugal/centrifugo/v6/internal/confighelpers"
 	"github.com/centrifugal/centrifugo/v6/internal/configtypes"
 	"github.com/centrifugal/centrifugo/v6/internal/natsbroker"
 	"github.com/centrifugal/centrifugo/v6/internal/pgstreambroker"
-	"github.com/centrifugal/centrifugo/v6/internal/service"
 
 	"github.com/centrifugal/centrifuge"
 	"github.com/rs/zerolog/log"
@@ -34,16 +32,10 @@ type namespaceEngines struct {
 	// redisShards are the Redis connections of the named Redis brokers, presence managers and map brokers. None of
 	// them closes its shards, so the engines close them.
 	redisShards         []*centrifuge.RedisShard
-	closeTimeout        time.Duration
 	routeBrokers        bool
 	routePresence       bool
 	routeMap            bool
 	brokersLeadPresence bool
-}
-
-// namespaceEnginesService closes the named engines when the service stops.
-type namespaceEnginesService struct {
-	engines *namespaceEngines
 }
 
 // newNamespaceEngines returns nil when no enabled entry of brokers, presence_managers or map_brokers exists.
@@ -69,7 +61,6 @@ func newNamespaceEngines(cfgContainer *config.Container) *namespaceEngines {
 		presenceManagers:    make(map[string]centrifuge.PresenceManager),
 		mapBrokers:          make(map[string]centrifuge.MapBroker),
 		brokerPresence:      make(map[string]centrifuge.PresenceManager),
-		closeTimeout:        cfg.Shutdown.Timeout.ToDuration(),
 		routeBrokers:        routeBrokers,
 		routePresence:       routePresence || brokersLeadPresence,
 		routeMap:            routeMap,
@@ -203,26 +194,24 @@ func (e *namespaceEngines) run(node *centrifuge.Node) error {
 	return nil
 }
 
-// service returns the service which closes the named engines when the application shuts down.
-func (e *namespaceEngines) service() service.Service {
-	return &namespaceEnginesService{engines: e}
-}
-
-// Run waits for the context to be done, then closes the named engines.
-func (s *namespaceEnginesService) Run(ctx context.Context) error {
-	<-ctx.Done()
-	s.engines.close()
-	return ctx.Err()
-}
-
-// close closes the named brokers and presence managers within the shutdown timeout, then the Redis connections
-// of the named Redis brokers and presence managers.
-func (e *namespaceEngines) close() {
+// closeOnStop registers the stop step which closes the named engines. Call it before create: the engines which exist are
+// closed also when the application fails to start.
+func (e *namespaceEngines) closeOnStop(lifecycle *Lifecycle) {
 	if e == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), e.closeTimeout)
-	defer cancel()
+	lifecycle.OnStop("namespace engines", func(ctx context.Context) error {
+		e.close(ctx)
+		return nil
+	})
+}
+
+// close closes the named brokers and presence managers, then the Redis connections of the named Redis brokers and
+// presence managers.
+func (e *namespaceEngines) close(ctx context.Context) {
+	if e == nil {
+		return
+	}
 	closeEngines(ctx, "broker presence_manager", e.brokerPresence)
 	closeEngines(ctx, "broker", e.brokers)
 	closeEngines(ctx, "presence_manager", e.presenceManagers)

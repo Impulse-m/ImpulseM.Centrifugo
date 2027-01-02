@@ -16,6 +16,7 @@ import (
 	"github.com/centrifugal/centrifugo/v6/internal/pgoutbox"
 	"github.com/centrifugal/centrifugo/v6/internal/pgschema"
 	"github.com/centrifugal/centrifugo/v6/internal/pgshard"
+	"github.com/centrifugal/centrifugo/v6/internal/tools"
 
 	"github.com/centrifugal/centrifuge"
 	"github.com/jackc/pgx/v5"

@@ -19,7 +19,7 @@ func TestSetPostgresTLS(t *testing.T) {
 			if sslmode != "" {
 				dsn += "?sslmode=" + sslmode
 			}
-			conf, err := ParsePostgresDSN(dsn)
+			conf, err := pgxpool.ParseConfig(dsn)
 			require.NoError(t, err)
 			SetPostgresTLS(conf, &tls.Config{MinVersion: tls.VersionTLS12})
 
@@ -35,7 +35,7 @@ func TestSetPostgresTLS(t *testing.T) {
 	}
 
 	t.Run("server_name_of_config", func(t *testing.T) {
-		conf, err := ParsePostgresDSN("postgres://u:p@one:5432/db")
+		conf, err := pgxpool.ParseConfig("postgres://u:p@one:5432/db")
 		require.NoError(t, err)
 		SetPostgresTLS(conf, &tls.Config{MinVersion: tls.VersionTLS12, ServerName: "pg"})
 		require.Equal(t, "pg", conf.ConnConfig.TLSConfig.ServerName)
@@ -69,7 +69,7 @@ func TestSetPostgresTLS_NoPlaintext(t *testing.T) {
 		}
 	}()
 
-	conf, err := ParsePostgresDSN("postgres://u:p@" + ln.Addr().String() + "/db")
+	conf, err := pgxpool.ParseConfig("postgres://u:p@" + ln.Addr().String() + "/db")
 	require.NoError(t, err)
 	SetPostgresTLS(conf, &tls.Config{MinVersion: tls.VersionTLS12})
 	pool, err := pgxpool.NewWithConfig(context.Background(), conf)

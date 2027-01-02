@@ -158,7 +158,7 @@ func (a *App) Mux(flags HandlerFlag, routes []Route, wtServer *webtransport.Serv
 			return nil, nil, err
 		}
 		emulationMiddlewares := append([]alice.Constructor{}, commonMiddlewares...)
-		emulationMiddlewares = append(emulationMiddlewares, middleware.NewCORS(checkOrigin).Middleware)
+		emulationMiddlewares = append(emulationMiddlewares, middleware.NewCORS(checkOrigin, !allowsAnyOrigin(cfg)).Middleware)
 		emulationChain := alice.New(emulationMiddlewares...)
 
 		emulationPrefix := strings.TrimRight(cfg.Emulation.HandlerPrefix, "/")
@@ -187,7 +187,7 @@ func (a *App) Mux(flags HandlerFlag, routes []Route, wtServer *webtransport.Serv
 	if err != nil {
 		return nil, nil, err
 	}
-	connMiddlewares = append(connMiddlewares, middleware.NewCORS(connCheckOrigin).Middleware)
+	connMiddlewares = append(connMiddlewares, middleware.NewCORS(connCheckOrigin, !allowsAnyOrigin(cfg)).Middleware)
 	connChain := alice.New(connMiddlewares...)
 
 	if flags&HandlerWebsocket != 0 {

@@ -16,6 +16,7 @@ import (
 	"github.com/centrifugal/centrifugo/v6/internal/pgoutbox"
 	"github.com/centrifugal/centrifugo/v6/internal/pgschema"
 	"github.com/centrifugal/centrifugo/v6/internal/pgshard"
+	"github.com/centrifugal/centrifugo/v6/internal/tools"
 
 	"github.com/centrifugal/centrifuge"
 	"github.com/jackc/pgx/v5"
@@ -456,7 +457,7 @@ func NewPostgresMapBroker(n *centrifuge.Node, conf PostgresMapBrokerConfig) (*Po
 		if err != nil {
 			return nil, fmt.Errorf("postgres map broker: TLS config: %w", err)
 		}
-		poolConfig.ConnConfig.TLSConfig = tlsCfg
+		tools.SetPostgresTLS(poolConfig, tlsCfg)
 	}
 
 	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
@@ -501,7 +502,7 @@ func NewPostgresMapBroker(n *centrifuge.Node, conf PostgresMapBrokerConfig) (*Po
 					cancel()
 					return nil, fmt.Errorf("postgres map broker: notify TLS config: %w", err)
 				}
-				nCfg.ConnConfig.TLSConfig = tlsCfg
+				tools.SetPostgresTLS(nCfg, tlsCfg)
 			}
 			nPool, err := pgxpool.NewWithConfig(ctx, nCfg)
 			if err != nil {
@@ -536,7 +537,7 @@ func NewPostgresMapBroker(n *centrifuge.Node, conf PostgresMapBrokerConfig) (*Po
 					cancel()
 					return nil, fmt.Errorf("postgres map broker: replica TLS config: %w", err)
 				}
-				replicaConfig.ConnConfig.TLSConfig = tlsCfg
+				tools.SetPostgresTLS(replicaConfig, tlsCfg)
 			}
 
 			rp, err := pgxpool.NewWithConfig(context.Background(), replicaConfig)

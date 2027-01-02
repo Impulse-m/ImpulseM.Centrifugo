@@ -11,6 +11,7 @@ import (
 
 	"github.com/centrifugal/centrifugo/v6/internal/configtypes"
 	"github.com/centrifugal/centrifugo/v6/internal/pgoutbox"
+	"github.com/centrifugal/centrifugo/v6/internal/tools"
 
 	"github.com/centrifugal/centrifuge"
 	"github.com/centrifugal/centrifugo/v6/internal/pgschema"
@@ -185,7 +186,7 @@ func NewPostgresController(node *centrifuge.Node, conf PostgresControllerConfig)
 		if err != nil {
 			return nil, fmt.Errorf("postgres controller: TLS config: %w", err)
 		}
-		poolConfig.ConnConfig.TLSConfig = tlsCfg
+		tools.SetPostgresTLS(poolConfig, tlsCfg)
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
@@ -221,7 +222,7 @@ func NewPostgresController(node *centrifuge.Node, conf PostgresControllerConfig)
 				cancelFunc()
 				return nil, fmt.Errorf("postgres controller: notify TLS config: %w", err)
 			}
-			nCfg.ConnConfig.TLSConfig = tlsCfg
+			tools.SetPostgresTLS(nCfg, tlsCfg)
 		}
 		nPool, err := pgxpool.NewWithConfig(ctx, nCfg)
 		if err != nil {

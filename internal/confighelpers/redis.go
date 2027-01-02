@@ -16,8 +16,11 @@ import (
 	"github.com/centrifugal/centrifuge"
 )
 
-func CentrifugeRedisBroker(n *centrifuge.Node, prefix string, shards []*centrifuge.RedisShard, cfg configtypes.RedisBrokerCommon, skipPubSub bool) (*centrifuge.RedisBroker, error) {
+// CentrifugeRedisBroker creates a Redis broker. name is set for a broker of the
+// brokers list only, it labels the metrics of the broker.
+func CentrifugeRedisBroker(n *centrifuge.Node, prefix string, shards []*centrifuge.RedisShard, cfg configtypes.RedisBrokerCommon, skipPubSub bool, name ...string) (*centrifuge.RedisBroker, error) {
 	return centrifuge.NewRedisBroker(n, centrifuge.RedisBrokerConfig{
+		Name:                     strings.Join(name, ""),
 		Shards:                   shards,
 		Prefix:                   prefix,
 		UseLists:                 cfg.UseLists,
@@ -28,8 +31,12 @@ func CentrifugeRedisBroker(n *centrifuge.Node, prefix string, shards []*centrifu
 	})
 }
 
-func CentrifugeRedisPresenceManager(n *centrifuge.Node, prefix string, shards []*centrifuge.RedisShard, cfg configtypes.RedisPresenceManagerCommon, ordered OrderedPresence) (*centrifuge.RedisPresenceManager, error) {
+// CentrifugeRedisPresenceManager creates a Redis presence manager. name is set
+// for a named presence manager and for the one which follows a named broker, it
+// labels the metrics of the presence manager.
+func CentrifugeRedisPresenceManager(n *centrifuge.Node, prefix string, shards []*centrifuge.RedisShard, cfg configtypes.RedisPresenceManagerCommon, ordered OrderedPresence, name ...string) (*centrifuge.RedisPresenceManager, error) {
 	presenceManagerConfig := centrifuge.RedisPresenceManagerConfig{
+		Name:            strings.Join(name, ""),
 		Shards:          shards,
 		Prefix:          prefix,
 		PresenceTTL:     cfg.PresenceTTL.ToDuration(),

@@ -309,7 +309,7 @@ func (e *namespaceEngines) createBrokerPresence(
 	switch b := broker.(type) {
 	case *centrifuge.RedisBroker:
 		presenceManager, err = confighelpers.CentrifugeRedisPresenceManager(
-			node, entry.Redis.Prefix, redisShards, configtypes.RedisPresenceManagerCommon{}, confighelpers.OrderedPresence{})
+			node, entry.Redis.Prefix, redisShards, configtypes.RedisPresenceManagerCommon{}, confighelpers.OrderedPresence{}, entry.Name)
 	case *natsbroker.NatsBroker:
 		presenceManager, err = natsbroker.NewPresenceManager(node, b, orderedPresenceCheck(e.cfgContainer))
 	case *pgstreambroker.PostgresStreamBroker:
@@ -372,15 +372,8 @@ func createNamedRedisBroker(
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("error creating Redis shards: %w", err)
 	}
-	broker, err := centrifuge.NewRedisBroker(node, centrifuge.RedisBrokerConfig{
-		Shards:                   redisShards,
-		Prefix:                   redisCfg.Prefix,
-		UseLists:                 redisCfg.UseLists,
-		DetectLostWrites:         redisCfg.DetectLostWrites,
-		DetectLostWritesWithInfo: redisCfg.DetectLostWritesWithInfo,
-		PubSubQueueMaxSize:       redisCfg.PubSubQueueMaxSize,
-		Name:                     name,
-	})
+	broker, err := confighelpers.CentrifugeRedisBroker(
+		node, redisCfg.Prefix, redisShards, redisCfg.RedisBrokerCommon, false, name)
 	if err != nil {
 		return nil, redisShards, mode, fmt.Errorf("error creating Redis broker: %w", err)
 	}
@@ -421,16 +414,17 @@ func createNamedPresenceManager(
 			Check:      orderedPresenceCheck(cfgContainer),
 			Configured: cfgContainer.Config().NamedPresenceOrdered(entry.Name),
 		}
-		return createNamedRedisPresenceManager(node, entry.Redis, ordered)
+		return createNamedRedisPresenceManager(node, entry.Name, entry.Redis, ordered)
 	default:
 		return nil, nil, "", fmt.Errorf("unknown presence manager type: %s", entry.Type)
 	}
 }
 
 // createNamedRedisPresenceManager creates a Redis presence manager on its own Redis shards. It returns the shards,
-// which the caller closes or keeps, and the connection mode for logging.
+// which the caller closes or keeps, and the connection mode for logging. name labels the presence manager in metrics.
 func createNamedRedisPresenceManager(
 	node *centrifuge.Node,
+	name string,
 	redisCfg configtypes.RedisPresenceManager,
 	ordered confighelpers.OrderedPresence,
 ) (centrifuge.PresenceManager, []*centrifuge.RedisShard, string, error) {
@@ -439,7 +433,7 @@ func createNamedRedisPresenceManager(
 		return nil, nil, "", fmt.Errorf("error creating Redis shards: %w", err)
 	}
 	presenceManager, err := confighelpers.CentrifugeRedisPresenceManager(
-		node, redisCfg.Prefix, redisShards, redisCfg.RedisPresenceManagerCommon, ordered)
+		node, redisCfg.Prefix, redisShards, redisCfg.RedisPresenceManagerCommon, ordered, name)
 	if err != nil {
 		return nil, redisShards, mode, fmt.Errorf("error creating Redis presence manager: %w", err)
 	}

@@ -6,7 +6,9 @@ extend-ignore-re = [
     "-----BEGIN CERTIFICATE-----[\\s\\S]*?-----END CERTIFICATE-----",
     "-----BEGIN PRIVATE KEY-----[\\s\\S]*?-----END PRIVATE KEY-----",
     "-----BEGIN PUBLIC KEY-----[\\s\\S]*?-----END PUBLIC KEY-----",
-    "-----BEGIN RSA PRIVATE KEY-----[\\s\\S]*?-----END RSA PRIVATE KEY-----"
+    "-----BEGIN RSA PRIVATE KEY-----[\\s\\S]*?-----END RSA PRIVATE KEY-----",
+    # The plural of the SQL statement in comments
+    "\\bDELETEs\\b"
 ]
 
 [default.extend-words]

@@ -64,6 +64,7 @@ func MakeVerifierConfig(tokenConf configtypes.Token) (jwtverify.VerifierConfig, 
 	cfg.MLDSAPublicKeys = mldsaPublicKeys
 
 	cfg.JWKSPublicEndpoint = tokenConf.JWKSPublicEndpoint
+	cfg.JWKSStaleMaxAge = tokenConf.JWKSStaleMaxAge.ToDuration()
 	cfg.Audience = tokenConf.Audience
 	cfg.AudienceRegex = tokenConf.AudienceRegex
 	cfg.Issuer = tokenConf.Issuer

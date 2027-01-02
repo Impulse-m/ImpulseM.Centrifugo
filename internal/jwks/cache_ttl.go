@@ -9,6 +9,9 @@ import (
 
 type item struct {
 	data *JWK
+	// addedAt is when the key was added, in nanoseconds since the cache's epoch. It
+	// is set once in newItem and never changed after, so it is a plain field.
+	addedAt int64
 	// expiration and lastUsed are in nanoseconds since the cache's epoch.
 	// They are atomic rather than guarded by a lock: every token verification
 	// touches the item, and verifications with the same key id would all
@@ -55,8 +58,8 @@ func (tc *TTLCache) now() int64 {
 }
 
 func (tc *TTLCache) newItem(key *JWK) *item {
-	i := &item{data: key}
 	now := tc.now()
+	i := &item{data: key, addedAt: now}
 	i.expiration.Store(now + int64(tc.ttl))
 	i.lastUsed.Store(now)
 	return i
@@ -140,8 +143,10 @@ func (tc *TTLCache) Get(cacheKey string) (*JWK, error) {
 
 // GetStale gets item by cacheKey even if it expired, and lets Get find it for
 // retryAfter more. Used when the key can't be fetched again, so that the next
-// attempt to fetch it comes after retryAfter rather than on every Get.
-func (tc *TTLCache) GetStale(cacheKey string, retryAfter time.Duration) (*JWK, error) {
+// attempt to fetch it comes after retryAfter rather than on every Get. An item
+// added maxAge ago or earlier is refused with ErrCacheKeyTooOld, and a younger
+// one is not kept for Get past that age. Zero maxAge means no limit.
+func (tc *TTLCache) GetStale(cacheKey string, retryAfter, maxAge time.Duration) (*JWK, error) {
 	tc.mu.RLock()
 	item, ok := tc.items[cacheKey]
 	if !ok {
@@ -149,6 +154,14 @@ func (tc *TTLCache) GetStale(cacheKey string, retryAfter time.Duration) (*JWK, e
 		return nil, ErrCacheNotFound
 	}
 	now := tc.now()
+	if maxAge > 0 {
+		age := now - item.addedAt
+		if age >= int64(maxAge) {
+			tc.mu.RUnlock()
+			return nil, ErrCacheKeyTooOld
+		}
+		retryAfter = min(retryAfter, maxAge-time.Duration(age))
+	}
 	item.lastUsed.Store(now)
 	if item.expiration.Load() < now+int64(retryAfter) {
 		item.expiration.Store(now + int64(retryAfter))

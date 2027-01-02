@@ -72,6 +72,10 @@ type VerifierConfig struct {
 	// extension won't be used.
 	JWKSPublicEndpoint string
 
+	// JWKSStaleMaxAge is how long after its fetch a key of JWKSPublicEndpoint is still used while the endpoint
+	// can't be reached. Zero means no limit.
+	JWKSStaleMaxAge time.Duration
+
 	// Audience when set will enable audience token check. See
 	// https://datatracker.ietf.org/doc/html/rfc7519#section-4.1.3.
 	Audience string
@@ -183,7 +187,7 @@ func NewTokenVerifierJWT(config VerifierConfig, cfgContainer *config.Container) 
 	}
 
 	if config.JWKSPublicEndpoint != "" {
-		mng, err := jwks.NewManager(config.JWKSPublicEndpoint)
+		mng, err := jwks.NewManager(config.JWKSPublicEndpoint, jwks.WithStaleMaxAge(config.JWKSStaleMaxAge))
 		if err != nil {
 			return nil, fmt.Errorf("error creating JWK manager: %w", err)
 		}

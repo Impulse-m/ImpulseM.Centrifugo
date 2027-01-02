@@ -1,6 +1,6 @@
 # Centrifugo fork
 
-This repository is a fork of [Centrifugo](https://github.com/centrifugal/centrifugo), the real-time messaging server. It is based on upstream Centrifugo **v6.10.3** and adds features for production deployments. Upstream is merged regularly, and a weekly workflow keeps an issue open while the fork is behind upstream. Some added features follow the public [Centrifugo PRO documentation](https://centrifugal.dev/docs/pro/overview) and keep its config keys; where the fork differs, its section says so. Planned work is tracked in the [roadmap](https://github.com/Impulse-m/ImpulseM.Centrifugo/issues/17).
+This repository is a fork of [Centrifugo](https://github.com/centrifugal/centrifugo), the real-time messaging server. It is based on upstream Centrifugo **v6.11.0**, with the later upstream fixes up to January 1, 2027, and adds features for production deployments. Upstream is merged regularly, and a weekly workflow keeps an issue open while the fork is behind upstream. Some added features follow the public [Centrifugo PRO documentation](https://centrifugal.dev/docs/pro/overview) and keep its config keys; where the fork differs, its section says so. Planned work is tracked in the [roadmap](https://github.com/Impulse-m/ImpulseM.Centrifugo/issues/17).
 
 The [latest release](https://github.com/Impulse-m/ImpulseM.Centrifugo/releases/latest) names the current version. The fork uses its own semantic versioning from 1.0.0, independent of upstream version numbers.
 
@@ -22,7 +22,7 @@ Linux archives for `amd64` and `arm64` are attached to each [GitHub Release](htt
 * [RPC method registry](#rpc-method-registry).
 * [Per-namespace engines and custom controller](#per-namespace-engines-and-custom-controller).
 * [Operation rate limits](#operation-rate-limits) and [bandwidth optimizations](#bandwidth-optimizations).
-* [Unsubscribe codes](#unsubscribe-codes), [singleflight](#singleflight), [shared position sync](#shared-position-sync), [refresh lead](#refresh-lead), [message batching](#message-batching), the [JWKS response size limit](#jwks-response-size-limit) and the [JWKS stale key age](#jwks-stale-key-age).
+* [Unsubscribe codes](#unsubscribe-codes), [singleflight](#singleflight), [shared position sync](#shared-position-sync), [refresh lead](#refresh-lead), [message batching](#message-batching) and the [JWKS stale key age](#jwks-stale-key-age).
 * Not yet implemented: [see the list](#not-implemented-yet).
 
 ## Fork features
@@ -68,10 +68,6 @@ Per-connection, per-user and Redis-backed per-user limits on client operations, 
 ### Message batching
 
 `client.max_messages_in_frame` sets how many messages share one transport frame, as in the PRO docs. [Details](docs/fork-options.md#message-batching).
-
-### JWKS response size limit
-
-JWKS responses are read up to 1 MiB per key set, so a larger body cannot exhaust memory. [Details](docs/fork-options.md#jwks-response-size-limit).
 
 ### JWKS stale key age
 

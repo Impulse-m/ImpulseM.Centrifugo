@@ -201,6 +201,7 @@ func (h *SubscribeHandler) Handle() SubscribeHandlerFunc {
 				ServerTagsFilter:            serverTagsFilter,
 				Source:                      subsource.SubscribeProxy,
 				HistoryMetaTTL:              time.Duration(chOpts.HistoryMetaTTL),
+				HistoryMetaTTLInitial:       time.Duration(chOpts.HistoryMetaTTLInitial),
 				RecoveryMaxPublicationLimit: chOpts.RecoveryMaxPublicationLimit,
 			},
 			ClientSideRefresh: true,

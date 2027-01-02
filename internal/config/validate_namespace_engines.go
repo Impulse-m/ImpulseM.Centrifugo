@@ -74,11 +74,6 @@ func validateNamespaceEngines(c Config) error {
 		if err := validateEntry("broker", b.Name, b.Type, brokerNames, knownNamedBrokerTypes); err != nil {
 			return err
 		}
-		// The entry embeds the standalone broker section, which has the redisnats key too. It is not a named type, so
-		// the key is refused rather than ignored.
-		if b.RedisNats != nil {
-			return fmt.Errorf("brokers %q: redisnats is not supported on named brokers", b.Name)
-		}
 		if b.Name == configtypes.RedisControllerBrokerName {
 			return fmt.Errorf("invalid broker name: %s is reserved", b.Name)
 		}
@@ -179,15 +174,6 @@ func validateNamespaceEngineRef(
 	if opts.BrokerName != "" && !slices.Contains(enabledBrokers, opts.BrokerName) {
 		return fmt.Errorf("%s: broker_name %q is not an enabled entry of brokers", label, opts.BrokerName)
 	}
-	// Join and leave messages go through the broker of the channel, but a map channel is subscribed on the map
-	// broker, so a named stream broker would never deliver them to its subscribers. Refused until Core routes
-	// them through the map broker.
-	if opts.BrokerName != "" && opts.JoinLeave && isMapSubscriptionType(opts.SubscriptionType) {
-		return fmt.Errorf(
-			"%s: broker_name %q with join_leave is not supported for subscription_type %q, join and leave messages of a map channel do not reach the named broker",
-			label, opts.BrokerName, opts.SubscriptionType,
-		)
-	}
 	if opts.PresenceManagerName != "" && !slices.Contains(enabledPresenceManagers, opts.PresenceManagerName) {
 		return fmt.Errorf("%s: presence_manager_name %q is not an enabled entry of presence_managers", label, opts.PresenceManagerName)
 	}
@@ -195,11 +181,6 @@ func validateNamespaceEngineRef(
 		return fmt.Errorf("%s: map.broker_name %q is not an enabled entry of map_brokers", label, opts.Map.BrokerName)
 	}
 	return nil
-}
-
-// isMapSubscriptionType reports whether the subscription type subscribes channels on the map broker.
-func isMapSubscriptionType(subscriptionType string) bool {
-	return slices.Contains([]string{"map", "map_clients", "map_users"}, subscriptionType)
 }
 
 // defaultBrokerType returns the type of the default broker: the standalone broker when it is enabled, and the engine
@@ -227,8 +208,7 @@ func validateNamedRedisPrefixes(c Config) error {
 	defaultType := defaultBrokerType(c)
 	if !c.Broker.Enabled && defaultType == "redis" {
 		refs = append(refs, newRedisEngineRef("engine", c.Engine.Redis.Redis, c.Engine.Redis.Prefix, true))
-	} else if c.Broker.Enabled && (defaultType == "redis" || defaultType == "redisnats") {
-		// The redisnats broker keeps its history in the same Redis, with the same prefix.
+	} else if c.Broker.Enabled && defaultType == "redis" {
 		refs = append(refs, newRedisEngineRef("broker", c.Broker.Redis.Redis, c.Broker.Redis.Prefix, true))
 	}
 	if c.MapBroker.Type == "redis" {
@@ -405,7 +385,7 @@ func validateNamedNatsSubjects(c Config) error {
 		return nil
 	}
 	var refs []natsEngineRef
-	if c.Broker.Enabled && (c.Broker.Type == "nats" || c.Broker.Type == "redisnats") {
+	if c.Broker.Enabled && c.Broker.Type == "nats" {
 		refs = append(refs, newNatsBrokerRef("broker", c.Broker.Nats, true))
 	}
 	for _, b := range c.Brokers {
@@ -416,7 +396,7 @@ func validateNamedNatsSubjects(c Config) error {
 	if c.Controller.Enabled && c.Controller.Type == "nats" {
 		refs = append(refs, newNatsControllerRefs("controller", c.Controller.Nats.NatsPrefixed, true)...)
 	}
-	if !c.Controller.Enabled && c.Broker.Enabled && (c.Broker.Type == "nats" || c.Broker.Type == "redisnats") {
+	if !c.Controller.Enabled && c.Broker.Enabled && c.Broker.Type == "nats" {
 		// Without a controller, Core makes the default NATS broker the controller, so it subscribes the control subjects
 		// on its own connection. Its channels are below prefix.client., which the control subjects never match, unless
 		// it is in raw mode: a raw root is concatenated with the channel, so it can reach them. Only in raw mode are

@@ -28,6 +28,7 @@ func (h *Handler) personalChannelSubscription(userID string) (string, centrifuge
 		RecoveryMode:                chOpts.GetRecoveryMode(),
 		Source:                      subsource.UserPersonal,
 		HistoryMetaTTL:              chOpts.HistoryMetaTTL.ToDuration(),
+		HistoryMetaTTLInitial:       chOpts.HistoryMetaTTLInitial.ToDuration(),
 		RecoveryMaxPublicationLimit: chOpts.RecoveryMaxPublicationLimit,
 		AllowedDeltaTypes:           chOpts.AllowedDeltaTypes,
 		AllowTagsFilter:             chOpts.AllowTagsFilter,

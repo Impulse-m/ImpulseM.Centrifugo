@@ -89,8 +89,13 @@ type ChannelOptions struct {
 
 	// HistoryMetaTTL is a time to live for history stream meta information. Must be
 	// much larger than HistoryTTL in common scenario. If zero, then we use global value
-	// set over default_history_meta_ttl on configuration top level.
-	HistoryMetaTTL Duration `mapstructure:"history_meta_ttl" json:"history_meta_ttl" envconfig:"history_meta_ttl" yaml:"history_meta_ttl" toml:"history_meta_ttl" doc:"How long history stream meta information (offset, epoch) is retained. Should be much larger than history_ttl. If zero, the global default_history_meta_ttl is used."`
+	// set over channel.history_meta_ttl.
+	HistoryMetaTTL Duration `mapstructure:"history_meta_ttl" json:"history_meta_ttl" envconfig:"history_meta_ttl" yaml:"history_meta_ttl" toml:"history_meta_ttl" doc:"How long history stream meta information (offset, epoch) is retained. Should be much larger than history_ttl. If zero, the global channel.history_meta_ttl is used."`
+
+	// HistoryMetaTTLInitial is how long the history stream meta of a channel lives
+	// until its first publication. If zero, the global channel.history_meta_ttl_initial
+	// is used; -1 disables it for the namespace.
+	HistoryMetaTTLInitial Duration `mapstructure:"history_meta_ttl_initial" json:"history_meta_ttl_initial" envconfig:"history_meta_ttl_initial" yaml:"history_meta_ttl_initial" toml:"history_meta_ttl_initial" doc:"TTL of the history stream meta of a channel until its first publication, see <<channel.history_meta_ttl_initial>>. At least 3 × <<client.channel_position_check_delay>>: a shorter value is raised to it, with a warning. If zero, the global channel.history_meta_ttl_initial is used. Use <<-1>> to disable it for the namespace."`
 
 	// HistoryMaxPublicationLimit is the maximum number of publications returned per
 	// client history request in a channel of the namespace. If zero,
@@ -136,7 +141,7 @@ type ChannelOptions struct {
 	AutoCacheRecover bool `mapstructure:"auto_cache_recover" json:"auto_cache_recover" envconfig:"auto_cache_recover" yaml:"auto_cache_recover" toml:"auto_cache_recover" doc:"Automatically recovers all subscriptions in the namespace on subscribe without the subscriber requesting recovery. In cache recovery mode delivers the latest publication on every (re)subscribe (no client-side empty \"since\" needed) and also works for server-side subscriptions of unidirectional clients. Requires force_recovery and force_recovery_mode=cache."`
 
 	// AllowedDeltaTypes is non-empty contains slice of allowed delta types for subscribers to use.
-	AllowedDeltaTypes []centrifuge.DeltaType `mapstructure:"allowed_delta_types" json:"allowed_delta_types" envconfig:"allowed_delta_types" yaml:"allowed_delta_types" toml:"allowed_delta_types" doc:"Delta types subscribers may request in this namespace, e.g. <<[\"fossil\"]>>. Empty disables delta compression."`
+	AllowedDeltaTypes []centrifuge.DeltaType `mapstructure:"allowed_delta_types" json:"allowed_delta_types" envconfig:"allowed_delta_types" yaml:"allowed_delta_types" toml:"allowed_delta_types" expose:"full" doc:"Delta types subscribers may request in this namespace, e.g. <<[\"fossil\"]>>. Empty disables delta compression."`
 
 	// AllowTagsFilter enables tags filtering for channels in namespace. Clients can pass tags filter in subscribe request.
 	// When tags filter is set only messages with matching tags will be delivered to the client.
@@ -267,6 +272,10 @@ type ChannelOptions struct {
 	// SharedPoll contains configuration for shared poll subscription type.
 	SharedPoll SharedPollConfig `mapstructure:"shared_poll" json:"shared_poll" envconfig:"shared_poll" yaml:"shared_poll" toml:"shared_poll" doc:"Configuration for the <<shared_poll>> subscription type."`
 
+	// PresenceOrdered keeps the join time of presence entries, so the server
+	// API can read presence ordered by it. Requires presence.
+	PresenceOrdered bool `mapstructure:"presence_ordered" json:"presence_ordered" envconfig:"presence_ordered" yaml:"presence_ordered" toml:"presence_ordered" doc:"Keeps the join time of presence entries, so the server API presence call can return them ordered by join time (<<ordered>>). Requires <<presence>>, and with Redis <<presence_leave_on_expire>> of the engine or presence manager. Not available with Redis <<presence_hash_field_ttl>>. Not supported in Redis Cluster."`
+
 	Compiled `json:"-" yaml:"-" toml:"-"`
 }
 
@@ -281,8 +290,9 @@ type MapConfig struct {
 	StreamSize                        int      `mapstructure:"stream_size" json:"stream_size" envconfig:"stream_size" yaml:"stream_size" toml:"stream_size" doc:"Maximum number of updates kept in the per-channel change stream used to bring subscribers up to date."`
 	StreamTTL                         Duration `mapstructure:"stream_ttl" json:"stream_ttl" envconfig:"stream_ttl" yaml:"stream_ttl" toml:"stream_ttl" doc:"How long the per-channel change stream is retained, e.g. <<60s>>."`
 	MetaTTL                           Duration `mapstructure:"meta_ttl" json:"meta_ttl" envconfig:"meta_ttl" yaml:"meta_ttl" toml:"meta_ttl" doc:"How long map stream meta information is retained. Should be larger than stream_ttl."`
+	MetaTTLInitial                    Duration `mapstructure:"meta_ttl_initial" json:"meta_ttl_initial" envconfig:"meta_ttl_initial" yaml:"meta_ttl_initial" toml:"meta_ttl_initial" doc:"TTL of map stream meta information until the map's first publication, see <<channel.history_meta_ttl_initial>>. At least 3 × <<client.channel_position_check_delay>>: a shorter value is raised to it, with a warning. If zero, the global channel.history_meta_ttl_initial is used. Use <<-1>> to disable it for the map."`
 	RemoveClientOnUnsubscribe         bool     `mapstructure:"remove_client_on_unsubscribe" json:"remove_client_on_unsubscribe" envconfig:"remove_client_on_unsubscribe" yaml:"remove_client_on_unsubscribe" toml:"remove_client_on_unsubscribe" doc:"Removes the client's own key from the map automatically when it unsubscribes."`
-	ClientKey                         string   `mapstructure:"client_key" json:"client_key" envconfig:"client_key" yaml:"client_key" toml:"client_key" doc:"Template for the key a client writes into the map, e.g. based on client or user ID."`
+	ClientKey                         string   `mapstructure:"client_key" json:"client_key" envconfig:"client_key" yaml:"client_key" toml:"client_key" expose:"full" doc:"Template for the key a client writes into the map, e.g. based on client or user ID."`
 	AllowPublishForClient             bool     `mapstructure:"allow_publish_for_client" json:"allow_publish_for_client" envconfig:"allow_publish_for_client" yaml:"allow_publish_for_client" toml:"allow_publish_for_client" doc:"Allows authenticated clients to write keys into the map. Client-side writes bypass your backend — use with care."`
 	AllowPublishForSubscriber         bool     `mapstructure:"allow_publish_for_subscriber" json:"allow_publish_for_subscriber" envconfig:"allow_publish_for_subscriber" yaml:"allow_publish_for_subscriber" toml:"allow_publish_for_subscriber" doc:"Allows subscribed clients to write keys into the map. Client-side writes bypass your backend — use with care."`
 	AllowPublishForAnonymous          bool     `mapstructure:"allow_publish_for_anonymous" json:"allow_publish_for_anonymous" envconfig:"allow_publish_for_anonymous" yaml:"allow_publish_for_anonymous" toml:"allow_publish_for_anonymous" doc:"Allows anonymous clients to write keys into the map. Client-side writes bypass your backend — use with care."`

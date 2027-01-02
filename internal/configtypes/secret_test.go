@@ -104,11 +104,16 @@ func TestSecretDecodingSetsValue(t *testing.T) {
 
 // The mapstructure hook turns a string into a Secret, and leaves other types alone.
 func TestStringToSecretHookFunc(t *testing.T) {
-	hook := StringToSecretHookFunc()
+	hook := StringToSecretHookFunc(ExpandEnvVars)
 	hookFunc, ok := hook.(func(reflect.Type, reflect.Type, interface{}) (interface{}, error))
 	require.True(t, ok)
 
 	decoded, err := hookFunc(reflect.TypeOf(""), reflect.TypeOf(Secret{}), testSecretValue)
+	require.NoError(t, err)
+	require.Equal(t, NewSecret(testSecretValue), decoded)
+
+	t.Setenv("CENTRIFUGO_VAR_SECRET_HOOK_TEST", testSecretValue)
+	decoded, err = hookFunc(reflect.TypeOf(""), reflect.TypeOf(Secret{}), "${CENTRIFUGO_VAR_SECRET_HOOK_TEST}")
 	require.NoError(t, err)
 	require.Equal(t, NewSecret(testSecretValue), decoded)
 

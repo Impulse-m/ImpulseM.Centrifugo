@@ -1,6 +1,7 @@
 package natsbroker
 
 import (
+	"context"
 	"testing"
 
 	"github.com/centrifugal/centrifugo/v6/internal/configtypes"
@@ -48,7 +49,7 @@ func TestRawModeInternalSubjects(t *testing.T) {
 				require.Equal(t, tt.supported, b.IsSupportedPublishChannel(tt.channel))
 				require.Equal(t, tt.supported, b.IsSupportedSubscribeChannel(tt.channel))
 				if !tt.supported {
-					_, err = b.Publish(tt.channel, []byte("{}"), centrifuge.PublishOptions{})
+					_, err = b.Publish(context.Background(), tt.channel, []byte("{}"), centrifuge.PublishOptions{})
 					require.ErrorIs(t, err, centrifuge.ErrorBadRequest)
 					require.ErrorIs(t, b.Subscribe(tt.channel), centrifuge.ErrorBadRequest)
 				}

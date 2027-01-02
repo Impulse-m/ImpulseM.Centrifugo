@@ -163,6 +163,9 @@ type Meta struct {
 	UnknownEnvs         []string
 	KnownEnvVars        map[string]envconfig.VarInfo
 	DeprecationWarnings []string
+	// Warnings are about values Centrifugo changed (see raiseInitialMetaTTLs)
+	// or which make it misbehave (see presenceTTLWarning).
+	Warnings []string
 }
 
 func DefineFlags(rootCmd *cobra.Command) {
@@ -202,7 +205,18 @@ func DefineFlags(rootCmd *cobra.Command) {
 }
 
 func GetConfig(cmd *cobra.Command, configFile string) (Config, Meta, error) {
-	v := viper.NewWithOptions(viper.WithDecodeHook(decodeHooks()))
+	return readConfig(cmd, configFile, configtypes.ExpandEnvVars)
+}
+
+// GetBaseConfig is GetConfig for a config which is going to be printed: options
+// keep references to environment variables instead of their values. So it can't
+// be validated, use the result of GetConfig for that.
+func GetBaseConfig(configFile string) (Config, Meta, error) {
+	return readConfig(nil, configFile, configtypes.KeepEnvVars)
+}
+
+func readConfig(cmd *cobra.Command, configFile string, expand configtypes.ExpandFunc) (Config, Meta, error) {
+	v := viper.NewWithOptions(viper.WithDecodeHook(decodeHooks(expand)))
 
 	// Access revocation features and the dedup wakeup are on by default. Defaults are set here rather than with
 	// default tags: envconfig applies a default tag to any zero field, which would turn an
@@ -315,10 +329,28 @@ func GetConfig(cmd *cobra.Command, configFile string) (Config, Meta, error) {
 	}
 	meta.KnownEnvVars = knownEnvVars
 
+	if err := checkEnvConflicts(v.AllSettings(), knownEnvVars); err != nil {
+		return Config{}, Meta{}, err
+	}
+
 	wakeupWarnings := fallbackRPCDedupWakeupCap(v, conf)
 	cfg := *conf
 	cfg, deprecationWarnings := applyConfigMigrations(cfg)
 	meta.DeprecationWarnings = append(deprecationWarnings, wakeupWarnings...)
+	cfg, meta.Warnings = raiseInitialMetaTTLs(cfg)
+	if w := presenceTTLWarning(cfg); w != "" {
+		meta.Warnings = append(meta.Warnings, w)
+	}
+	if w := nodePresenceWarning(cfg); w != "" {
+		meta.Warnings = append(meta.Warnings, w)
+	}
+	if w := memoryPresenceManagerWarning(cfg); w != "" {
+		meta.Warnings = append(meta.Warnings, w)
+	}
+	meta.Warnings = append(meta.Warnings, userLimitedChannelWarnings(cfg)...)
+
+	meta.Warnings = append(meta.Warnings, notExpandedWarnings(v.AllSettings())...)
+	meta.Warnings = append(meta.Warnings, notExpandedEnvWarnings(knownEnvVars, flagsSet)...)
 
 	return cfg, meta, nil
 }
@@ -440,7 +472,7 @@ func checkEnvironmentVars(knownEnvVars map[string]envconfig.VarInfo) []string {
 			if isKubernetesEnvVar(envKey) {
 				continue
 			}
-			// Centrifugo can extrapolate ${CENTRIFUGO_VAR_XXX} from env inside MapStringString type.
+			// Centrifugo can extrapolate ${CENTRIFUGO_VAR_XXX} from env inside values of string options.
 			if isCustomEnvVar(envKey) {
 				continue
 			}

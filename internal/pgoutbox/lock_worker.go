@@ -32,7 +32,7 @@ const lockLivenessInterval = 5 * time.Second
 //  2. pg_try_advisory_lock(LockID) — non-blocking. On failure, release and
 //     retry after RetryInterval.
 //  3. InitCursor on PollPool (typically a read-replica) — each session
-//     re-initializes from the current MAX(id) because the stream may have
+//     re-initializes from the current MAX(id) of the shard because the stream may have
 //     advanced while another node held the lock.
 //  4. Drain ProcessBatch until idle, then wait PollInterval, repeat.
 //  5. On any ProcessBatch error: log via ErrorFn, release lock, retry from
@@ -41,8 +41,8 @@ const lockLivenessInterval = 5 * time.Second
 //     connection is broken.)
 //  6. On ctx cancel or closeCh close: release lock and return.
 //
-// LockWorker does NOT take a NotifyCh — the advisory-lock variant does
-// not use LISTEN/NOTIFY today.
+// While the lock is held, NotifyCh (optional) wakes the idle wait between
+// drain passes, like Worker.NotifyCh does.
 type LockWorker struct {
 	// LockPool is the pool used to acquire the advisory lock. The lock is
 	// session-scoped, so the connection is pinned for the lock's lifetime.
@@ -65,13 +65,30 @@ type LockWorker struct {
 	// PollInterval is the idle wait between drain passes.
 	PollInterval time.Duration
 
+	// NotifyCh is an optional wakeup channel driven by a LISTEN/NOTIFY
+	// loop: Notifier.C of the shard this worker owns. It wakes the idle wait
+	// while the lock is held; the waits for the lock itself don't watch it,
+	// so a signal arriving while the lock is elsewhere stays in the channel
+	// and costs at most one extra drain pass once the lock is acquired.
+	// nil means polling only. Same invariants as Worker.NotifyCh: never
+	// closed, never shared with another worker.
+	NotifyCh <-chan struct{}
+
+	// EmptyReadRetryDelay, when above zero, retries a read which found
+	// nothing after a NotifyCh wakeup: first after this delay, then after
+	// twice the previous one, while the delays add up to no more than
+	// PollInterval. A new wakeup starts over. Set it when reading from a
+	// replica, which may not have replayed the notified rows yet; on the
+	// primary an empty read after a wakeup means there is nothing new.
+	EmptyReadRetryDelay time.Duration
+
 	// RetryInterval is the wait between failed lock acquisition attempts
 	// and between full poll-session retries after a ProcessBatch error.
 	RetryInterval time.Duration
 
 	// InitCursor is called once per lock acquisition (NOT once per
 	// LockWorker lifetime) to bootstrap the cursor value from PollPool.
-	// Typically implemented as SELECT COALESCE(MAX(id), 0) FROM <stream_table>.
+	// See Worker.InitCursor for the typical implementation.
 	InitCursor func(ctx context.Context, pool *pgxpool.Pool) (int64, error)
 
 	// ProcessBatch fetches and delivers the next batch. See Worker.ProcessBatch
@@ -187,6 +204,7 @@ func (lw *LockWorker) runLockedSession(ctx context.Context, closeCh <-chan struc
 	}
 
 	lastLockPing := time.Now()
+	retry := emptyReadRetry{first: lw.EmptyReadRetryDelay, limit: lw.PollInterval}
 	for {
 		select {
 		case <-closeCh:
@@ -245,6 +263,7 @@ func (lw *LockWorker) runLockedSession(ctx context.Context, closeCh <-chan struc
 		}
 
 		if !idle {
+			retry.found()
 			continue
 		}
 
@@ -254,7 +273,10 @@ func (lw *LockWorker) runLockedSession(ctx context.Context, closeCh <-chan struc
 			return true
 		case <-ctx.Done():
 			return true
-		case <-time.After(lw.PollInterval):
+		case <-lw.NotifyCh:
+			retry.notified()
+		case <-time.After(retry.idleWait(lw.PollInterval)):
+			retry.waited()
 		}
 	}
 }

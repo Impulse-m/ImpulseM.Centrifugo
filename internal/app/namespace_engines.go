@@ -9,6 +9,7 @@ import (
 	"github.com/centrifugal/centrifugo/v6/internal/confighelpers"
 	"github.com/centrifugal/centrifugo/v6/internal/configtypes"
 	"github.com/centrifugal/centrifugo/v6/internal/natsbroker"
+	"github.com/centrifugal/centrifugo/v6/internal/pgstreambroker"
 	"github.com/centrifugal/centrifugo/v6/internal/service"
 
 	"github.com/centrifugal/centrifuge"
@@ -26,13 +27,17 @@ type namespaceEngines struct {
 	brokers          map[string]centrifuge.Broker
 	presenceManagers map[string]centrifuge.PresenceManager
 	mapBrokers       map[string]centrifuge.MapBroker
+	// brokerPresence are the presence managers which follow a named broker, by the name of the broker. Join and leave
+	// messages go through the presence manager of a channel, see config.NamedBrokersLeadPresence.
+	brokerPresence map[string]centrifuge.PresenceManager
 	// redisShards are the Redis connections of the named Redis brokers, presence managers and map brokers. None of
 	// them closes its shards, so the engines close them.
-	redisShards   []*centrifuge.RedisShard
-	closeTimeout  time.Duration
-	routeBrokers  bool
-	routePresence bool
-	routeMap      bool
+	redisShards         []*centrifuge.RedisShard
+	closeTimeout        time.Duration
+	routeBrokers        bool
+	routePresence       bool
+	routeMap            bool
+	brokersLeadPresence bool
 }
 
 // namespaceEnginesService closes the named engines when the service stops.
@@ -52,16 +57,19 @@ func newNamespaceEngines(cfgContainer *config.Container) *namespaceEngines {
 	if !routeBrokers && !routePresence && !routeMap {
 		return nil
 	}
+	brokersLeadPresence := routeBrokers && config.NamedBrokersLeadPresence(cfg)
 	return &namespaceEngines{
-		cfgContainer:     cfgContainer,
-		record:           config.NewNamespaceEnginesRecord(cfg),
-		brokers:          make(map[string]centrifuge.Broker),
-		presenceManagers: make(map[string]centrifuge.PresenceManager),
-		mapBrokers:       make(map[string]centrifuge.MapBroker),
-		closeTimeout:     cfg.Shutdown.Timeout.ToDuration(),
-		routeBrokers:     routeBrokers,
-		routePresence:    routePresence,
-		routeMap:         routeMap,
+		cfgContainer:        cfgContainer,
+		record:              config.NewNamespaceEnginesRecord(cfg),
+		brokers:             make(map[string]centrifuge.Broker),
+		presenceManagers:    make(map[string]centrifuge.PresenceManager),
+		mapBrokers:          make(map[string]centrifuge.MapBroker),
+		brokerPresence:      make(map[string]centrifuge.PresenceManager),
+		closeTimeout:        cfg.Shutdown.Timeout.ToDuration(),
+		routeBrokers:        routeBrokers,
+		routePresence:       routePresence || brokersLeadPresence,
+		routeMap:            routeMap,
+		brokersLeadPresence: brokersLeadPresence,
 	}
 }
 
@@ -113,18 +121,22 @@ func (e *namespaceEngines) create(node *centrifuge.Node, cfgContainer *config.Co
 		if !entry.Enabled {
 			continue
 		}
-		broker, mode, err := e.createBroker(node, cfgContainer, entry)
+		broker, redisShards, mode, err := createNamedBroker(node, cfgContainer, entry)
+		e.redisShards = append(e.redisShards, redisShards...)
 		if err != nil {
 			return fmt.Errorf("brokers[%s]: %w", entry.Name, err)
 		}
 		e.brokers[entry.Name] = broker
+		if err := e.createBrokerPresence(node, entry, broker, redisShards); err != nil {
+			return fmt.Errorf("brokers[%s]: %w", entry.Name, err)
+		}
 		logEngineCreated("broker", entry.Name, entry.Type, mode)
 	}
 	for _, entry := range cfg.PresenceManagers {
 		if !entry.Enabled {
 			continue
 		}
-		presenceManager, redisShards, mode, err := createNamedPresenceManager(node, entry)
+		presenceManager, redisShards, mode, err := createNamedPresenceManager(node, cfgContainer, entry)
 		e.redisShards = append(e.redisShards, redisShards...)
 		if err != nil {
 			return fmt.Errorf("presence_managers[%s]: %w", entry.Name, err)
@@ -158,15 +170,25 @@ func logEngineCreated(kind string, name string, typ string, mode string) {
 		Msg("namespace engine created")
 }
 
-// run registers the event handler of every named broker and map broker. It must be called after the node runs:
-// the default broker and the default map broker are registered by the node itself.
+// run registers the event handler of every named broker, presence manager and map broker. It must be called after the
+// node runs: the default ones are registered by the node itself.
 func (e *namespaceEngines) run(node *centrifuge.Node) error {
 	if e == nil {
 		return nil
 	}
 	for name, broker := range e.brokers {
-		if err := broker.RegisterBrokerEventHandler(node); err != nil {
+		if err := broker.RegisterEventHandler(node); err != nil {
 			return fmt.Errorf("error running broker %s: %w", name, err)
+		}
+	}
+	for name, presenceManager := range e.brokerPresence {
+		if err := presenceManager.RegisterEventHandler(node); err != nil {
+			return fmt.Errorf("error running presence manager of broker %s: %w", name, err)
+		}
+	}
+	for name, presenceManager := range e.presenceManagers {
+		if err := presenceManager.RegisterEventHandler(node); err != nil {
+			return fmt.Errorf("error running presence manager %s: %w", name, err)
 		}
 	}
 	for name, mapBroker := range e.mapBrokers {
@@ -197,6 +219,7 @@ func (e *namespaceEngines) close() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), e.closeTimeout)
 	defer cancel()
+	closeEngines(ctx, "broker presence_manager", e.brokerPresence)
 	closeEngines(ctx, "broker", e.brokers)
 	closeEngines(ctx, "presence_manager", e.presenceManagers)
 	closeEngines(ctx, "map_broker", e.mapBrokers)
@@ -235,15 +258,20 @@ func (e *namespaceEngines) broker(ch string) (centrifuge.Broker, bool) {
 }
 
 // presenceManager returns the named presence manager which the channel selects with
-// presence_manager_name. It returns false for channels whose namespace selects none, and it does not allocate.
+// presence_manager_name, or the one which follows the named broker of the channel. It returns false for channels
+// which use the default presence manager, and it does not allocate.
 func (e *namespaceEngines) presenceManager(ch string) (centrifuge.PresenceManager, bool) {
 	if e == nil {
 		return nil, false
 	}
 	// ChannelOptionsRef never fails, so the lookup has no error to handle.
 	chOpts, ok, _ := e.cfgContainer.ChannelOptionsRef(ch)
-	if !ok || chOpts.PresenceManagerName == "" {
+	if !ok {
 		return nil, false
+	}
+	if chOpts.PresenceManagerName == "" {
+		presenceManager, ok := e.brokerPresence[chOpts.BrokerName]
+		return presenceManager, ok
 	}
 	presenceManager, ok := e.presenceManagers[chOpts.PresenceManagerName]
 	return presenceManager, ok
@@ -264,62 +292,94 @@ func (e *namespaceEngines) mapBroker(ch string) (centrifuge.MapBroker, bool) {
 	return mapBroker, ok
 }
 
-// createBroker creates a named broker by its type. It returns the connection mode for logging.
-func (e *namespaceEngines) createBroker(
+// createBrokerPresence creates the presence manager which follows the named broker, when the channels on it need one,
+// see config.NamedBrokersLeadPresence. It is the one which the default broker of the same type would get. Channels on a
+// memory broker use the default presence manager: both are local to the node.
+func (e *namespaceEngines) createBrokerPresence(
+	node *centrifuge.Node,
+	entry configtypes.NamedBroker,
+	broker centrifuge.Broker,
+	redisShards []*centrifuge.RedisShard,
+) error {
+	if !e.brokersLeadPresence {
+		return nil
+	}
+	var presenceManager centrifuge.PresenceManager
+	var err error
+	switch b := broker.(type) {
+	case *centrifuge.RedisBroker:
+		presenceManager, err = confighelpers.CentrifugeRedisPresenceManager(
+			node, entry.Redis.Prefix, redisShards, configtypes.RedisPresenceManagerCommon{}, confighelpers.OrderedPresence{})
+	case *natsbroker.NatsBroker:
+		presenceManager, err = natsbroker.NewPresenceManager(node, b, orderedPresenceCheck(e.cfgContainer))
+	case *pgstreambroker.PostgresStreamBroker:
+		presenceManager, err = pgstreambroker.NewPresenceManager(node, b, orderedPresenceCheck(e.cfgContainer))
+	default:
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("error creating presence manager: %w", err)
+	}
+	e.brokerPresence[entry.Name] = presenceManager
+	return nil
+}
+
+// createNamedBroker creates a named broker by its type. It returns the Redis shards it created, which the caller closes
+// at shutdown, and the connection mode for logging.
+func createNamedBroker(
 	node *centrifuge.Node,
 	cfgContainer *config.Container,
 	entry configtypes.NamedBroker,
-) (centrifuge.Broker, string, error) {
+) (centrifuge.Broker, []*centrifuge.RedisShard, string, error) {
 	switch entry.Type {
 	case "memory":
 		broker, err := createMemoryBroker(node)
 		if err != nil {
-			return nil, "", err
+			return nil, nil, "", err
 		}
-		return broker, "", nil
+		return broker, nil, "", nil
 	case "redis":
-		broker, redisShards, mode, err := createRedisBrokerFrom(node, entry.Name, entry.Redis, false)
-		e.redisShards = append(e.redisShards, redisShards...)
+		broker, redisShards, mode, err := createNamedRedisBroker(node, entry.Name, entry.Redis)
 		if err != nil {
-			return nil, mode, err
+			return nil, redisShards, mode, err
 		}
-		return broker, mode, nil
+		return broker, redisShards, mode, nil
 	case "nats":
 		broker, err := natsBrokerFrom(node, cfgContainer, entry.Nats)
 		if err != nil {
-			return nil, "", err
+			return nil, nil, "", err
 		}
-		return broker, "nats", nil
+		return broker, nil, "nats", nil
 	case "postgres":
 		broker, err := createPostgresStreamBroker(node, entry.Postgres)
 		if err != nil {
-			return nil, "", err
+			return nil, nil, "", err
 		}
-		return broker, "postgres", nil
+		return broker, nil, "postgres", nil
 	default:
-		return nil, "", fmt.Errorf("unknown broker type: %s", entry.Type)
+		return nil, nil, "", fmt.Errorf("unknown broker type: %s", entry.Type)
 	}
 }
 
-// createRedisBrokerFrom creates a Redis broker on its own Redis shards. It returns the shards, which the caller
-// closes or keeps, and the connection mode for logging. name labels the broker in metrics: the default broker has
-// none, a named broker carries its entry name. skipPubSub is set for the Redis part of the Redis + NATS broker.
-func createRedisBrokerFrom(
+// createNamedRedisBroker creates a Redis broker on its own Redis shards. It returns the shards, which the caller
+// closes or keeps, and the connection mode for logging. name labels the broker in metrics.
+func createNamedRedisBroker(
 	node *centrifuge.Node,
 	name string,
 	redisCfg configtypes.RedisBroker,
-	skipPubSub bool,
 ) (*centrifuge.RedisBroker, []*centrifuge.RedisShard, string, error) {
 	redisShards, mode, err := confighelpers.CentrifugeRedisShards(node, redisCfg.Redis)
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("error creating Redis shards: %w", err)
 	}
 	broker, err := centrifuge.NewRedisBroker(node, centrifuge.RedisBrokerConfig{
-		Shards:     redisShards,
-		Prefix:     redisCfg.Prefix,
-		UseLists:   redisCfg.UseLists,
-		SkipPubSub: skipPubSub,
-		Name:       name,
+		Shards:                   redisShards,
+		Prefix:                   redisCfg.Prefix,
+		UseLists:                 redisCfg.UseLists,
+		DetectLostWrites:         redisCfg.DetectLostWrites,
+		DetectLostWritesWithInfo: redisCfg.DetectLostWritesWithInfo,
+		PubSubQueueMaxSize:       redisCfg.PubSubQueueMaxSize,
+		Name:                     name,
 	})
 	if err != nil {
 		return nil, redisShards, mode, fmt.Errorf("error creating Redis broker: %w", err)
@@ -346,35 +406,40 @@ func natsBrokerFrom(
 // created, which the caller closes at shutdown, and the connection mode for logging.
 func createNamedPresenceManager(
 	node *centrifuge.Node,
+	cfgContainer *config.Container,
 	entry configtypes.NamedPresenceManager,
 ) (centrifuge.PresenceManager, []*centrifuge.RedisShard, string, error) {
 	switch entry.Type {
 	case "memory":
-		presenceManager, err := createMemoryPresenceManager(node)
+		presenceManager, err := createMemoryPresenceManager(node, orderedPresenceCheck(cfgContainer))
 		if err != nil {
 			return nil, nil, "", err
 		}
 		return presenceManager, nil, "", nil
 	case "redis":
-		return createRedisPresenceManagerFrom(node, entry.Redis)
+		ordered := confighelpers.OrderedPresence{
+			Check:      orderedPresenceCheck(cfgContainer),
+			Configured: cfgContainer.Config().NamedPresenceOrdered(entry.Name),
+		}
+		return createNamedRedisPresenceManager(node, entry.Redis, ordered)
 	default:
 		return nil, nil, "", fmt.Errorf("unknown presence manager type: %s", entry.Type)
 	}
 }
 
-// createRedisPresenceManagerFrom creates a Redis presence manager on its own Redis shards. It returns the shards,
-// which the caller closes or keeps, and the connection mode for logging. The default presence manager and the named
-// presence managers use it.
-func createRedisPresenceManagerFrom(
+// createNamedRedisPresenceManager creates a Redis presence manager on its own Redis shards. It returns the shards,
+// which the caller closes or keeps, and the connection mode for logging.
+func createNamedRedisPresenceManager(
 	node *centrifuge.Node,
 	redisCfg configtypes.RedisPresenceManager,
+	ordered confighelpers.OrderedPresence,
 ) (centrifuge.PresenceManager, []*centrifuge.RedisShard, string, error) {
 	redisShards, mode, err := confighelpers.CentrifugeRedisShards(node, redisCfg.Redis)
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("error creating Redis shards: %w", err)
 	}
 	presenceManager, err := confighelpers.CentrifugeRedisPresenceManager(
-		node, redisCfg.Prefix, redisShards, redisCfg.RedisPresenceManagerCommon)
+		node, redisCfg.Prefix, redisShards, redisCfg.RedisPresenceManagerCommon, ordered)
 	if err != nil {
 		return nil, redisShards, mode, fmt.Errorf("error creating Redis presence manager: %w", err)
 	}

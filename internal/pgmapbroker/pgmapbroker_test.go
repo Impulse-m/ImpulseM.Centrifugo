@@ -5,6 +5,9 @@ package pgmapbroker
 import (
 	"context"
 	"fmt"
+	"maps"
+	"math"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/centrifugal/centrifugo/v6/internal/pgschema"
 	"github.com/centrifugal/centrifugo/v6/internal/pgtest"
 
 	"github.com/centrifugal/centrifuge"
@@ -1509,6 +1513,7 @@ func dropAllSchemaObjects(ctx context.Context, pool *pgxpool.Pool) {
 		_, _ = pool.Exec(ctx, fmt.Sprintf("DROP FUNCTION IF EXISTS %sremove CASCADE", prefix))
 		_, _ = pool.Exec(ctx, fmt.Sprintf("DROP FUNCTION IF EXISTS %sremove_strict CASCADE", prefix))
 		_, _ = pool.Exec(ctx, fmt.Sprintf("DROP FUNCTION IF EXISTS %sexpire_keys CASCADE", prefix))
+		_, _ = pool.Exec(ctx, fmt.Sprintf("DROP FUNCTION IF EXISTS %sensure_meta CASCADE", prefix))
 
 		// Drop tables.
 		_, _ = pool.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %sidempotency CASCADE", prefix))
@@ -1554,7 +1559,7 @@ func verifySchemaComplete(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 	}
 
 	// Check functions exist.
-	for _, suffix := range []string{"publish", "publish_strict", "remove", "remove_strict", "expire_keys"} {
+	for _, suffix := range []string{"publish", "publish_strict", "remove", "remove_strict", "expire_keys", "ensure_meta"} {
 		fn := prefix + suffix
 		var exists bool
 		err := pool.QueryRow(ctx,
@@ -1832,6 +1837,54 @@ func TestPostgresMapBroker_EnsureSchema_ConcurrentNodes(t *testing.T) {
 	}
 }
 
+// TestPostgresMapBroker_EnsureSchema_UnderMigrationLock pins that a node
+// creates the schema under the migration lock, as it migrates one: on a fresh
+// install the DDL commits schema_version = 1 before its functions, so a node
+// starting meanwhile would run the migrations, and their CREATE OR REPLACE
+// FUNCTION fails on a function the DDL creates at the same time (23505 on
+// pg_proc). A pool of one connection must not wait for the lock's.
+func TestPostgresMapBroker_EnsureSchema_UnderMigrationLock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	node, _ := centrifuge.New(centrifuge.Config{})
+	broker, err := NewPostgresMapBroker(node, PostgresMapBrokerConfig{
+		DSN:       getPostgresConnString(t),
+		NumShards: 4,
+		PoolSize:  1,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = broker.Close(ctx)
+		_ = node.Shutdown(ctx)
+	})
+
+	unlock, err := pgschema.AcquireMigrationLock(ctx, broker.pool, "pgmapbroker")
+	require.NoError(t, err)
+	var unlockOnce sync.Once
+	release := func() { unlockOnce.Do(unlock) }
+	t.Cleanup(release) // Before the broker's Close on a failure.
+	done := make(chan error, 1)
+	go func() { done <- broker.EnsureSchema(ctx) }()
+	require.Never(t, func() bool { return len(done) > 0 }, 300*time.Millisecond, 20*time.Millisecond)
+	// Bounded: a lock taking the pool's only connection must fail the test,
+	// not hang it.
+	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, isFresh, err := pgschema.ReadSchemaVersion(readCtx, broker.pool, broker.names.schemaVersion)
+	require.NoError(t, err)
+	require.True(t, isFresh, "schema created while another node holds the migration lock")
+
+	release()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("EnsureSchema did not finish after the lock was released")
+	}
+	verifySchemaComplete(t, ctx, broker.pool, "cf_map_", true)
+	verifySchemaComplete(t, ctx, broker.pool, "cf_binary_map_", false)
+}
+
 // TestPostgresMapBroker_EnsureSchema_PartialState tests that EnsureSchema handles partial schema.
 func TestPostgresMapBroker_EnsureSchema_PartialState(t *testing.T) {
 	t.Parallel()
@@ -2074,6 +2127,7 @@ func TestPostgresMapBroker_EnsureSchema_BothPrefixesCreated(t *testing.T) {
 
 // TestPostgresMapBroker_EnsureSchema_MigrationExecution tests that migrations run correctly.
 func TestPostgresMapBroker_EnsureSchema_MigrationExecution(t *testing.T) {
+	useBaselineSchema(t)
 	connString := getPostgresConnString(t)
 	ctx := context.Background()
 
@@ -2157,6 +2211,7 @@ func TestPostgresMapBroker_EnsureSchema_MigrationExecution(t *testing.T) {
 
 // TestPostgresMapBroker_EnsureSchema_MigrationIdempotent tests that migrations can run twice.
 func TestPostgresMapBroker_EnsureSchema_MigrationIdempotent(t *testing.T) {
+	useBaselineSchema(t)
 	connString := getPostgresConnString(t)
 	ctx := context.Background()
 
@@ -2222,6 +2277,7 @@ func TestPostgresMapBroker_EnsureSchema_MigrationIdempotent(t *testing.T) {
 
 // TestPostgresMapBroker_EnsureSchema_FreshInstallSkipsMigrations tests that fresh installs skip migrations.
 func TestPostgresMapBroker_EnsureSchema_FreshInstallSkipsMigrations(t *testing.T) {
+	useBaselineSchema(t)
 	connString := getPostgresConnString(t)
 	ctx := context.Background()
 
@@ -2277,6 +2333,7 @@ func TestPostgresMapBroker_EnsureSchema_FreshInstallSkipsMigrations(t *testing.T
 
 // TestPostgresMapBroker_EnsureSchema_VersionPreservedOnDDLRerun tests that DO NOTHING preserves version.
 func TestPostgresMapBroker_EnsureSchema_VersionPreservedOnDDLRerun(t *testing.T) {
+	useBaselineSchema(t)
 	connString := getPostgresConnString(t)
 	ctx := context.Background()
 
@@ -2341,6 +2398,7 @@ func TestPostgresMapBroker_EnsureSchema_VersionPreservedOnDDLRerun(t *testing.T)
 
 // TestPostgresMapBroker_EnsureSchema_FunctionalAfterMigration tests that all operations work after migration.
 func TestPostgresMapBroker_EnsureSchema_FunctionalAfterMigration(t *testing.T) {
+	useBaselineSchema(t)
 	connString := getPostgresConnString(t)
 	ctx := context.Background()
 
@@ -3393,6 +3451,7 @@ func TestPostgresMapBroker_TablePrefix_CustomPrefix(t *testing.T) {
 		_, _ = e.pool.Exec(ctx, fmt.Sprintf("DROP FUNCTION IF EXISTS %sremove CASCADE", prefix))
 		_, _ = e.pool.Exec(ctx, fmt.Sprintf("DROP FUNCTION IF EXISTS %sremove_strict CASCADE", prefix))
 		_, _ = e.pool.Exec(ctx, fmt.Sprintf("DROP FUNCTION IF EXISTS %sexpire_keys CASCADE", prefix))
+		_, _ = e.pool.Exec(ctx, fmt.Sprintf("DROP FUNCTION IF EXISTS %sensure_meta CASCADE", prefix))
 		_, _ = e.pool.Exec(ctx, fmt.Sprintf("DROP FUNCTION IF EXISTS %sstream_publish CASCADE", prefix))
 		_, _ = e.pool.Exec(ctx, fmt.Sprintf("DROP FUNCTION IF EXISTS %sstream_remove CASCADE", prefix))
 		_, _ = e.pool.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %sidempotency CASCADE", prefix))
@@ -4377,6 +4436,7 @@ func TestPostgresMapBroker_EnsureSchema_TransientReadPropagates(t *testing.T) {
 // value AND the partial DDL changes are rolled back. Atomic migration + version
 // bump is the whole point of running them in a single transaction.
 func TestPostgresMapBroker_EnsureSchema_MigrationFailureRollsBackVersion(t *testing.T) {
+	useBaselineSchema(t)
 	connString := getPostgresConnString(t)
 	ctx := context.Background()
 
@@ -4454,6 +4514,7 @@ func TestPostgresMapBroker_EnsureSchema_MigrationFailureRollsBackVersion(t *test
 // We bump schemaVersion by two steps with both migrations registered and
 // confirm both columns were added and schema_version ends at the new top.
 func TestPostgresMapBroker_EnsureSchema_MultiStepMigrationChain(t *testing.T) {
+	useBaselineSchema(t)
 	connString := getPostgresConnString(t)
 	ctx := context.Background()
 
@@ -4532,6 +4593,7 @@ func TestPostgresMapBroker_EnsureSchema_MultiStepMigrationChain(t *testing.T) {
 // run them out of order. This is the realistic "Centrifugo evolved a lot"
 // upgrade path the user explicitly called out.
 func TestPostgresMapBroker_EnsureSchema_LargeVersionJump(t *testing.T) {
+	useBaselineSchema(t)
 	connString := getPostgresConnString(t)
 	ctx := context.Background()
 
@@ -4636,6 +4698,7 @@ func TestPostgresMapBroker_EnsureSchema_LargeVersionJump(t *testing.T) {
 // without ON CONFLICT) so a missing lock would produce two rows and the test
 // would catch it.
 func TestPostgresMapBroker_EnsureSchema_ConcurrentMigratorsLockSerialised(t *testing.T) {
+	useBaselineSchema(t)
 	connString := getPostgresConnString(t)
 	ctx := context.Background()
 
@@ -4735,6 +4798,7 @@ func TestPostgresMapBroker_EnsureSchema_ConcurrentMigratorsLockSerialised(t *tes
 // would have to hardcode `cf_map_` / `cf_binary_map_` in every migration,
 // silently breaking any operator who set `table_prefix: <something else>`.
 func TestPostgresMapBroker_EnsureSchema_MigrationTemplateUsesCustomTablePrefix(t *testing.T) {
+	useBaselineSchema(t)
 	connString := getPostgresConnString(t)
 	ctx := context.Background()
 
@@ -4760,7 +4824,7 @@ func TestPostgresMapBroker_EnsureSchema_MigrationTemplateUsesCustomTablePrefix(t
 	cleanup := func() {
 		// Drop all objects created with the custom prefix.
 		for _, prefix := range []string{customPrefix + "_map_", customPrefix + "_binary_map_"} {
-			for _, fn := range []string{"publish", "publish_strict", "remove", "remove_strict", "expire_keys"} {
+			for _, fn := range []string{"publish", "publish_strict", "remove", "remove_strict", "expire_keys", "ensure_meta"} {
 				_, _ = broker.pool.Exec(ctx, fmt.Sprintf("DROP FUNCTION IF EXISTS %s%s CASCADE", prefix, fn))
 			}
 			for _, tbl := range []string{"idempotency", "stream", "state", "meta", "shard_lock", "schema_version"} {
@@ -4826,5 +4890,109 @@ func TestPostgresMapBroker_EnsureSchema_MigrationTemplateUsesCustomTablePrefix(t
 			prefix)).Scan(&v)
 		require.NoError(t, err)
 		require.Equal(t, baseVersion+1, v)
+	}
+}
+
+// useBaselineSchema lets a test of the migration machinery register migrations
+// of its own from version 1. Not for parallel tests.
+func useBaselineSchema(t *testing.T) {
+	version, migrations := schemaVersion, schemaMigrations
+	schemaVersion, schemaMigrations = 1, map[int]string{}
+	t.Cleanup(func() { schemaVersion, schemaMigrations = version, migrations })
+}
+
+func TestPostgresMapBroker_ReadStreamReverseSince(t *testing.T) {
+	t.Parallel()
+	e := newMapEpochBroker(t, recoverableMap, centrifuge.Config{})
+	ctx := context.Background()
+	for range 5 {
+		_, err := e.Publish(ctx, "ch", "k", centrifuge.MapPublishOptions{Data: []byte("{}")})
+		require.NoError(t, err)
+	}
+	for since, want := range [][]uint64{
+		nil, nil, {1}, {2, 1}, {3, 2, 1}, {4, 3, 2, 1},
+		// Above the top.
+		{5, 4, 3, 2, 1}, {5, 4, 3, 2, 1}, {5, 4, 3, 2, 1},
+	} {
+		res, err := e.ReadStream(ctx, "ch", centrifuge.MapReadStreamOptions{Filter: centrifuge.StreamFilter{
+			Since: &centrifuge.StreamPosition{Offset: uint64(since)}, Limit: -1, Reverse: true,
+		}})
+		require.NoError(t, err)
+		require.Equal(t, uint64(5), res.Position.Offset)
+		var got []uint64
+		for _, pub := range res.Publications {
+			got = append(got, pub.Offset)
+		}
+		require.Equal(t, want, got, "since %d", since)
+	}
+	// Offsets which don't fit into BIGINT, or almost.
+	read := func(offset uint64, reverse bool) int {
+		since := &centrifuge.StreamPosition{Offset: offset}
+		res, err := e.ReadStream(ctx, "ch", centrifuge.MapReadStreamOptions{Filter: centrifuge.StreamFilter{Since: since, Limit: -1, Reverse: reverse}})
+		require.NoError(t, err)
+		return len(res.Publications)
+	}
+	for _, offset := range []uint64{math.MaxInt64 - 1, math.MaxInt64, math.MaxInt64 + 1, math.MaxUint64} {
+		require.Equal(t, 5, read(offset, true), "since %d", offset)
+		require.Zero(t, read(offset, false), "since %d", offset)
+	}
+}
+
+// A read allocates for the publications it returns, not for its limit, which
+// comes from the server API. Not parallel: it measures allocations.
+func TestPostgresMapBroker_ReadStreamLargeLimitAllocs(t *testing.T) {
+	e := newMapEpochBroker(t, recoverableMap, centrifuge.Config{})
+	ctx := context.Background()
+	mapPublish(t, e, "ch", "k")
+	for name, filter := range map[string]centrifuge.StreamFilter{
+		"since": {Limit: 1_000_000, Since: &centrifuge.StreamPosition{}},
+		// Read in a transaction, see readStreamTx.
+		"reverse": {Limit: 1_000_000, Reverse: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			res, err := e.ReadStream(ctx, "ch", centrifuge.MapReadStreamOptions{Filter: filter})
+			runtime.ReadMemStats(&after)
+			require.NoError(t, err)
+			require.Len(t, res.Publications, 1)
+			require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(10<<20))
+		})
+	}
+}
+
+// Live publications go on during an upgrade: they lock tables one by one, as the
+// schema DDL does with indexes even if they exist, so the two could deadlock. The
+// DDL must run only if an object is missing. Not parallel: changes the migrations.
+func TestPostgresMapBroker_EnsureSchema_UpgradeDoesNotLockTables(t *testing.T) {
+	e := newMapEpochBroker(t, recoverableMap, centrifuge.Config{})
+	ctx := context.Background()
+	version, migrations := schemaVersion, schemaMigrations
+	t.Cleanup(func() { schemaVersion, schemaMigrations = version, migrations })
+	upgrade := func() error {
+		schemaVersion++
+		schemaMigrations = maps.Clone(schemaMigrations)
+		schemaMigrations[schemaVersion] = "SELECT 1"
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return e.EnsureSchema(ctx)
+	}
+
+	tx, err := e.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, "SELECT * FROM "+e.names.publish+"('ch', 'k', '{}', p_idempotency_key => 'k')")
+	require.NoError(t, err)
+	require.NoError(t, upgrade(), "the upgrade waits for a publication")
+	require.NoError(t, tx.Commit(ctx))
+
+	for _, prefix := range []string{e.names.jsonbPrefix, e.names.binaryPrefix} {
+		index := prefix + "idempotency_expires_idx"
+		_, err = e.pool.Exec(ctx, "DROP INDEX "+index)
+		require.NoError(t, err)
+		require.NoError(t, upgrade())
+		var exists bool
+		require.NoError(t, e.pool.QueryRow(ctx, "SELECT to_regclass($1) IS NOT NULL", index).Scan(&exists))
+		require.True(t, exists, index)
 	}
 }

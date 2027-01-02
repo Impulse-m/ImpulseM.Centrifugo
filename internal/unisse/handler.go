@@ -1,6 +1,7 @@
 package unisse
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"time"
@@ -41,6 +42,8 @@ var (
 	sseDataSuffix = []byte("\n\n")
 )
 
+// ServeHTTP handles unidirectional SSE connections.
+// An unreadable POST body returns 400. Only a body exceeding the size limit returns 413.
 func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, ok := w.(http.Flusher)
 	if !ok {
@@ -64,11 +67,13 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, int64(maxBytesSize))
 		connectRequestData, err := io.ReadAll(r.Body)
 		if err != nil {
-			log.Error().Err(err).Msg("error reading uni sse request body")
-			if len(connectRequestData) >= maxBytesSize {
+			log.Info().Err(err).Str("transport", transportName).Msg("error reading uni sse request body")
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
 				w.WriteHeader(http.StatusRequestEntityTooLarge)
 				return
 			}
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		err = cfjson.Unmarshal(connectRequestData, req, 0)

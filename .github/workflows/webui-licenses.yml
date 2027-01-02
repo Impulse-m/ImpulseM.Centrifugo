@@ -11,7 +11,7 @@ on:
       web_ref:
         description: Commit of centrifugal/web that matches the embedded web UI build in internal/webui.
         required: false
-        default: 9ccec9fc7619cf8320ef6c25bf01b979ca3c7489
+        default: 087c1af18c8dfb0e3ecb7553a75ddb46858a358e
         type: string
       swagger_ref:
         description: Tag of swagger-api/swagger-ui that matches the embedded Swagger UI build in internal/swaggerui.
@@ -27,7 +27,7 @@ jobs:
     name: Web UI production license report
     runs-on: ubuntu-latest
     env:
-      WEB_REF: ${{ inputs.web_ref || '9ccec9fc7619cf8320ef6c25bf01b979ca3c7489' }}
+      WEB_REF: ${{ inputs.web_ref || '087c1af18c8dfb0e3ecb7553a75ddb46858a358e' }}
     steps:
       - name: Checkout web UI sources
         uses: actions/checkout@v7

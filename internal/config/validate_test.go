@@ -721,3 +721,136 @@ func TestValidateDuplicateProxyName(t *testing.T) {
 		require.EqualError(t, cfg.Validate(), "duplicate proxy name in proxies: first")
 	})
 }
+
+func TestValidateHistoryMetaTTLInitial(t *testing.T) {
+	cfg := DefaultConfig()
+	require.NoError(t, cfg.Validate(), "zero (default) is valid")
+
+	cfg.Client.ChannelPositionCheckDelay = configtypes.Duration(40 * time.Second)
+	cfg.Channel.HistoryMetaTTLInitial = configtypes.Duration(2 * time.Minute)
+	require.NoError(t, cfg.Validate(), "3 × the position check delay is enough")
+
+	cfg.Channel.HistoryMetaTTLInitial = configtypes.Duration(time.Minute)
+	err := cfg.Validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "channel.history_meta_ttl_initial")
+
+	cfg.Channel.HistoryMetaTTLInitial = configtypes.Duration(2*time.Minute + 500*time.Millisecond)
+	err = cfg.Validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "channel.history_meta_ttl_initial")
+}
+
+// With client.channel_position_check_delay 0 Centrifuge uses its 40s default:
+// the validation checks against it, so Centrifuge never refuses what passed.
+func TestValidateHistoryMetaTTLInitialZeroCheckDelay(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Client.ChannelPositionCheckDelay = 0
+	cfg.Channel.HistoryMetaTTLInitial = configtypes.Duration(time.Minute)
+	err := cfg.Validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "channel.history_meta_ttl_initial (1m0s) must be at least 3 × client.channel_position_check_delay (40s)")
+
+	cfg.Channel.HistoryMetaTTLInitial = configtypes.Duration(2 * time.Minute)
+	require.NoError(t, cfg.Validate())
+
+	cfg.Channel.Namespaces = []configtypes.ChannelNamespace{{Name: "ns", ChannelOptions: configtypes.ChannelOptions{HistoryMetaTTLInitial: configtypes.Duration(time.Minute)}}}
+	err = cfg.Validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "history_meta_ttl_initial")
+}
+
+// A negative value turns the option off: globally, for a namespace or a map.
+// A bare -1 in a config file is -1ns, so negatives skip the whole-seconds check.
+func TestValidateHistoryMetaTTLInitialNegative(t *testing.T) {
+	cfg := mapDefaultConfig()
+	cfg.Channel.HistoryMetaTTLInitial = -1
+	require.NoError(t, cfg.Validate())
+
+	ns := mapNamespace("pe", "persistent")
+	ns.HistoryMetaTTLInitial = -1
+	ns.Map.MetaTTLInitial = configtypes.Duration(-time.Second)
+	cfg.Channel.Namespaces = []configtypes.ChannelNamespace{ns}
+	require.NoError(t, cfg.Validate())
+}
+
+func TestValidateNamespaceHistoryMetaTTLInitial(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Client.ChannelPositionCheckDelay = configtypes.Duration(40 * time.Second)
+	ns := configtypes.ChannelNamespace{Name: "ns"}
+
+	ns.HistoryMetaTTLInitial = configtypes.Duration(2 * time.Minute)
+	cfg.Channel.Namespaces = []configtypes.ChannelNamespace{ns}
+	require.NoError(t, cfg.Validate())
+
+	ns.HistoryMetaTTLInitial = configtypes.Duration(time.Minute)
+	cfg.Channel.Namespaces = []configtypes.ChannelNamespace{ns}
+	err := cfg.Validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "history_meta_ttl_initial")
+
+	cfg.Channel.Namespaces = nil
+	cfg.Channel.WithoutNamespace.HistoryMetaTTLInitial = configtypes.Duration(time.Minute)
+	err = cfg.Validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "history_meta_ttl_initial")
+}
+
+func TestValidateMapNamespace_MetaTTLInitial(t *testing.T) {
+	cfg := mapDefaultConfig()
+	cfg.Client.ChannelPositionCheckDelay = configtypes.Duration(40 * time.Second)
+
+	ns := mapNamespace("pe", "persistent")
+	ns.Map.MetaTTLInitial = configtypes.Duration(2 * time.Minute)
+	cfg.Channel.Namespaces = []configtypes.ChannelNamespace{ns}
+	require.NoError(t, cfg.Validate())
+
+	ns.Map.MetaTTLInitial = configtypes.Duration(time.Minute)
+	cfg.Channel.Namespaces = []configtypes.ChannelNamespace{ns}
+	err := cfg.Validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "map.meta_ttl_initial")
+
+	ee := mapNamespace("ee", "ephemeral")
+	ee.Map.KeyTTL = configtypes.Duration(60 * time.Second)
+	ee.Map.MetaTTLInitial = configtypes.Duration(2 * time.Minute)
+	cfg.Channel.Namespaces = []configtypes.ChannelNamespace{ee}
+	err = cfg.Validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "map.meta_ttl_initial must be 0")
+}
+
+func TestValidateHttpAPIMaxRequestBodySize(t *testing.T) {
+	cfg := DefaultConfig()
+	require.Equal(t, 32*1024*1024, cfg.HttpAPI.MaxRequestBodySize)
+	require.NoError(t, cfg.Validate())
+
+	cfg.HttpAPI.MaxRequestBodySize = 0
+	require.NoError(t, cfg.Validate())
+
+	cfg.HttpAPI.MaxRequestBodySize = -1
+	err := cfg.Validate()
+	require.EqualError(t, err, "http_api.max_request_body_size cannot be negative")
+}
+
+// WebSocket over HTTP/2 enabled by an option needs GODEBUG=http2xconnect=1,
+// which is how Go's HTTP/2 server announces Extended CONNECT.
+func TestValidateHTTP2ExtendedConnect(t *testing.T) {
+	ws := Config{}
+	ws.WebSocket.HTTP2ExtendedConnect = true
+	uni := Config{}
+	uni.UniWS.Enabled = true
+	uni.UniWS.HTTP2ExtendedConnect = true
+	uniDisabled := Config{}
+	uniDisabled.UniWS.HTTP2ExtendedConnect = true
+
+	t.Setenv("GODEBUG", "")
+	require.ErrorContains(t, validateHTTP2ExtendedConnect(ws), "websocket.http2_extended_connect needs the GODEBUG=http2xconnect=1")
+	require.ErrorContains(t, validateHTTP2ExtendedConnect(uni), "uni_websocket.http2_extended_connect needs the GODEBUG=http2xconnect=1")
+	require.NoError(t, validateHTTP2ExtendedConnect(uniDisabled))
+	require.NoError(t, validateHTTP2ExtendedConnect(Config{}))
+
+	t.Setenv("GODEBUG", "madvdontneed=1,http2xconnect=1")
+	require.NoError(t, validateHTTP2ExtendedConnect(ws))
+	require.NoError(t, validateHTTP2ExtendedConnect(uni))
+}

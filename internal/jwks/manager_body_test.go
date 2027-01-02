@@ -25,5 +25,5 @@ func TestLoadDataRejectsOversizedBody(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = manager.loadData(req)
-	require.ErrorIs(t, err, errBodyTooLarge)
+	require.ErrorIs(t, err, errResponseTooLarge)
 }

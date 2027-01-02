@@ -33,8 +33,8 @@ func TestValidateServerTagsWithoutNamespaceAllowed(t *testing.T) {
 	require.NoError(t, validateServerTags(cfg))
 }
 
-// TestValidateServerTagsRefusesOtherBrokers checks allow_server_tags is refused on NATS, the postgres stream broker and
-// the experimental Redis and NATS broker, which do not carry the server tags of a publication.
+// TestValidateServerTagsRefusesOtherBrokers checks allow_server_tags is refused on NATS and the postgres stream broker,
+// which do not carry the server tags of a publication.
 func TestValidateServerTagsRefusesOtherBrokers(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -42,7 +42,6 @@ func TestValidateServerTagsRefusesOtherBrokers(t *testing.T) {
 	}{
 		{"nats", "nats"},
 		{"postgres", "postgres"},
-		{"redisnats", "redisnats"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := DefaultConfig()

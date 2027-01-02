@@ -141,7 +141,7 @@ func (b *NatsBroker) initConnection() error {
 		}
 		nc, err := nats.Connect(url, options...)
 		if err != nil {
-			initErr = fmt.Errorf("error connecting to %s: %w", url, err)
+			initErr = fmt.Errorf("error connecting to %s: %w", tools.HideCredentials(url), tools.HideURL(err))
 			return
 		}
 		b.nc = nc
@@ -168,13 +168,13 @@ func (b *NatsBroker) RegisterControlEventHandler(h centrifuge.ControlEventHandle
 	return nil
 }
 
-func (b *NatsBroker) RegisterBrokerEventHandler(h centrifuge.BrokerEventHandler) error {
+func (b *NatsBroker) RegisterEventHandler(h centrifuge.BrokerEventHandler) error {
 	b.eventHandler = h
 	err := b.initConnection()
 	if err != nil {
 		return fmt.Errorf("error initializing nats connection: %w", err)
 	}
-	log.Info().Str("broker", "nats").Str("url", tools.StripPassword(b.config.URL)).Msg("broker running")
+	log.Info().Str("broker", "nats").Str("url", tools.HideCredentials(b.config.URL)).Msg("broker running")
 	return nil
 }
 
@@ -210,7 +210,7 @@ func (b *NatsBroker) IsSupportedPublishChannel(ch string) bool {
 }
 
 // Publish - see Broker interface description.
-func (b *NatsBroker) Publish(ch string, data []byte, opts centrifuge.PublishOptions) (centrifuge.PublishResult, error) {
+func (b *NatsBroker) Publish(ctx context.Context, ch string, data []byte, opts centrifuge.PublishOptions) (centrifuge.PublishResult, error) {
 	if !b.IsSupportedPublishChannel(ch) {
 		// Wildcards and internal subjects are not supported.
 		return centrifuge.PublishResult{}, centrifuge.ErrorBadRequest
@@ -218,21 +218,51 @@ func (b *NatsBroker) Publish(ch string, data []byte, opts centrifuge.PublishOpti
 	if b.config.RawMode.Enabled {
 		return centrifuge.PublishResult{}, b.nc.Publish(string(b.clientChannel(ch)), data)
 	}
-	push := &protocol.Push{
-		Channel: ch,
-		Pub: &protocol.Publication{
-			Data:  data,
-			Info:  infoToProto(opts.ClientInfo),
-			Tags:  opts.Tags,
-			Delta: opts.UseDelta, // Will be cleaned up before passing to Node.
-			Time:  time.Now().UnixMilli(),
-		},
-	}
-	byteMessage, err := push.MarshalCF()
+	byteMessage, err := encodePublication(ch, data, opts, b.nc.MaxPayload())
 	if err != nil {
 		return centrifuge.PublishResult{}, err
 	}
 	return centrifuge.PublishResult{}, b.nc.Publish(string(b.clientChannel(ch)), byteMessage)
+}
+
+// encodePublication leaves out the previous data, which is only for the delta, when
+// NATS would refuse the message because of it. maxPayload 0: not known.
+func encodePublication(ch string, data []byte, opts centrifuge.PublishOptions, maxPayload int64) ([]byte, error) {
+	push := publicationPush(ch, data, opts)
+	msg, err := push.MarshalCF()
+	if err == nil && maxPayload > 0 && int64(len(msg)) > maxPayload && len(push.Pub.PrevData) > 0 {
+		push.Pub.PrevData = nil
+		return push.MarshalCF()
+	}
+	return msg, err
+}
+
+func publicationPush(ch string, data []byte, opts centrifuge.PublishOptions) *protocol.Push {
+	tags := opts.Tags
+	if opts.Epoch != "" {
+		// Nodes of versions up to v6.10.6 take the epoch from the tag.
+		tags = make(map[string]string, len(opts.Tags)+1)
+		maps.Copy(tags, opts.Tags)
+		tags[epochTagsKey] = opts.Epoch
+	}
+	return &protocol.Push{
+		Channel: ch,
+		Pub: &protocol.Publication{
+			Data:  data,
+			Info:  infoToProto(opts.ClientInfo),
+			Tags:  tags,
+			Delta: opts.UseDelta, // Will be cleaned up before passing to Node.
+			Time:  time.Now().UnixMilli(),
+			// Set for the fan-out of a PostgreSQL broker.
+			Key:         opts.Key,
+			Removed:     opts.Removed,
+			Offset:      opts.Offset,
+			Epoch:       opts.Epoch,
+			PrevData:    opts.PrevData,
+			PrevTags:    opts.PrevTags,
+			TagsChanged: opts.PrevTags != nil,
+		},
+	}
 }
 
 // We experimentally support attaching epoch to publication.
@@ -269,42 +299,6 @@ func (b *NatsBroker) PublishWithStreamPosition(ch string, data []byte, opts cent
 	return b.nc.Publish(string(b.clientChannel(ch)), byteMessage)
 }
 
-// PublishJoin - see Broker interface description.
-func (b *NatsBroker) PublishJoin(ch string, info *centrifuge.ClientInfo) error {
-	if b.config.RawMode.Enabled {
-		return nil
-	}
-	push := &protocol.Push{
-		Channel: ch,
-		Join: &protocol.Join{
-			Info: infoToProto(info),
-		},
-	}
-	byteMessage, err := push.MarshalCF()
-	if err != nil {
-		return err
-	}
-	return b.nc.Publish(string(b.clientChannel(ch)), byteMessage)
-}
-
-// PublishLeave - see Broker interface description.
-func (b *NatsBroker) PublishLeave(ch string, info *centrifuge.ClientInfo) error {
-	if b.config.RawMode.Enabled {
-		return nil
-	}
-	push := &protocol.Push{
-		Channel: ch,
-		Leave: &protocol.Leave{
-			Info: infoToProto(info),
-		},
-	}
-	byteMessage, err := push.MarshalCF()
-	if err != nil {
-		return err
-	}
-	return b.nc.Publish(string(b.clientChannel(ch)), byteMessage)
-}
-
 // PublishControl - see Broker interface description.
 func (b *NatsBroker) PublishControl(data []byte, nodeID, _ string) error {
 	var channelID channelID
@@ -317,12 +311,12 @@ func (b *NatsBroker) PublishControl(data []byte, nodeID, _ string) error {
 }
 
 // History ...
-func (b *NatsBroker) History(_ string, _ centrifuge.HistoryOptions) ([]*centrifuge.Publication, centrifuge.StreamPosition, error) {
+func (b *NatsBroker) History(ctx context.Context, _ string, _ centrifuge.HistoryOptions) ([]*centrifuge.Publication, centrifuge.StreamPosition, error) {
 	return nil, centrifuge.StreamPosition{}, centrifuge.ErrorNotAvailable
 }
 
 // RemoveHistory ...
-func (b *NatsBroker) RemoveHistory(_ string) error {
+func (b *NatsBroker) RemoveHistory(ctx context.Context, _ string) error {
 	return centrifuge.ErrorNotAvailable
 }
 
@@ -368,20 +362,30 @@ func (b *NatsBroker) handleClientMessage(subject string, data []byte, sub *nats.
 			specificChannel = push.Channel
 		}
 		sp := centrifuge.StreamPosition{}
-		if push.Pub.Offset > 0 && push.Pub.Tags != nil {
+		if push.Pub.Epoch != "" {
+			sp.Offset = push.Pub.Offset
+			sp.Epoch = push.Pub.Epoch
+		} else if push.Pub.Offset > 0 && push.Pub.Tags != nil {
 			sp.Offset = push.Pub.Offset
 			sp.Epoch = push.Pub.Tags[epochTagsKey]
 		}
 		// Strip the internal epoch tag so it isn't delivered to clients as if it
 		// were an application tag (no-op when absent).
 		delete(push.Pub.Tags, epochTagsKey)
+		if len(push.Pub.Tags) == 0 {
+			push.Pub.Tags = nil
+		}
 		delta := push.Pub.Delta
 		push.Pub.Delta = false
-		_ = b.eventHandler.HandlePublication(subChannel, pubFromProto(push.Pub, specificChannel), sp, delta, nil)
-	} else if push.Join != nil {
-		_ = b.eventHandler.HandleJoin(push.Channel, infoFromProto(push.Join.Info))
-	} else if push.Leave != nil {
-		_ = b.eventHandler.HandleLeave(push.Channel, infoFromProto(push.Leave.Info))
+		var prevPub *centrifuge.Publication
+		if len(push.Pub.PrevData) > 0 {
+			prevPub = &centrifuge.Publication{Data: push.Pub.PrevData}
+			delta = true
+		}
+		_ = b.eventHandler.HandlePublication(subChannel, pubFromProto(push.Pub, specificChannel), sp, delta, prevPub)
+	} else if push.Join != nil || push.Leave != nil {
+		// Join/leave come over the presence manager's subjects now (see
+		// presence.go): one from an older node is ignored.
 	} else {
 		log.Warn().Str("push", fmt.Sprintf("%v", &push)).Msg("unknown push from Nats")
 	}
@@ -481,12 +485,19 @@ func pubFromProto(pub *protocol.Publication, specificChannel string) *centrifuge
 	if pub == nil {
 		return nil
 	}
+	prevTags := pub.GetPrevTags()
+	if pub.GetTagsChanged() && prevTags == nil {
+		prevTags = map[string]string{}
+	}
 	return &centrifuge.Publication{
-		Offset:  pub.GetOffset(),
-		Data:    pub.Data,
-		Info:    infoFromProto(pub.GetInfo()),
-		Channel: specificChannel,
-		Tags:    pub.GetTags(),
-		Time:    pub.Time,
+		Offset:   pub.GetOffset(),
+		Data:     pub.Data,
+		Info:     infoFromProto(pub.GetInfo()),
+		Channel:  specificChannel,
+		Tags:     pub.GetTags(),
+		Time:     pub.Time,
+		Key:      pub.GetKey(),
+		Removed:  pub.GetRemoved(),
+		PrevTags: prevTags,
 	}
 }

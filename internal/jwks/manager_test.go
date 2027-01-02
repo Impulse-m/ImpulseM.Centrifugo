@@ -210,6 +210,33 @@ func TestManagerFetchKey_PathTraversalRejected(t *testing.T) {
 	require.Equal(t, kid, key.Kid)
 }
 
+func TestManagerFetchKey_TrailingSlashPath(t *testing.T) {
+	kid := "test-kid"
+	_, pubKey, err := randomKeys(0)
+	require.NoError(t, err)
+
+	ts := httptest.NewServer(jwksHandler(testKey{kid, pubKey}))
+	defer ts.Close()
+
+	// A trailing slash is not a traversal sequence, with or without a template.
+	manager, err := NewManager(ts.URL + "/jwks/")
+	require.NoError(t, err)
+	key, err := manager.FetchKey(context.Background(), kid, nil)
+	require.NoError(t, err)
+	require.Equal(t, kid, key.Kid)
+
+	manager, err = NewManager(ts.URL + "/tenants/{{tenant}}/")
+	require.NoError(t, err)
+	key, err = manager.FetchKey(context.Background(), kid, map[string]any{"tenant": "acme"})
+	require.NoError(t, err)
+	require.Equal(t, kid, key.Kid)
+
+	// Traversal followed by a trailing slash is still rejected.
+	_, err = manager.FetchKey(context.Background(), kid, map[string]any{"tenant": ".."})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "traversal")
+}
+
 func TestManagerCachedFetchKey(t *testing.T) {
 	testCases := []struct {
 		Name         string
@@ -672,4 +699,22 @@ func TestManagerDefaultTTL(t *testing.T) {
 	require.True(t, ok)
 	defer func() { _ = ttlCache.Stop() }()
 	require.Equal(t, _defaultTTL, ttlCache.ttl)
+}
+
+func TestManagerFetchKey_ResponseTooLarge(t *testing.T) {
+	mux := http.NewServeMux()
+	path := "/.well-known/jwks.json"
+	mux.HandleFunc(path, func(writer http.ResponseWriter, request *http.Request) {
+		writer.WriteHeader(http.StatusOK)
+		_, _ = writer.Write(make([]byte, 2<<20))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	manager, err := NewManager(server.URL + path)
+	require.NoError(t, err)
+
+	_, err = manager.FetchKey(context.Background(), "202101", nil)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "too large")
 }

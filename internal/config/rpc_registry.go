@@ -119,7 +119,7 @@ func DecodeRPCRegistryFile(path string, data []byte) (configtypes.RPCRegistryFil
 		return file, err
 	}
 
-	v := viper.NewWithOptions(viper.WithDecodeHook(decodeHooks()))
+	v := viper.NewWithOptions(viper.WithDecodeHook(decodeHooks(configtypes.ExpandEnvVars)))
 	v.SetConfigType(format)
 	err = v.ReadConfig(bytes.NewReader(data))
 	if err != nil {

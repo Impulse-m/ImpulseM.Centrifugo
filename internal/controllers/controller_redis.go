@@ -62,9 +62,9 @@ func (c *RedisController) RegisterControlEventHandler(h centrifuge.ControlEventH
 	if err := c.broker.RegisterControlEventHandler(h); err != nil {
 		return err
 	}
-	// Core waits for the first control subscription of each shard only in RegisterBrokerEventHandler. The controller has
+	// Core waits for the first control subscription of each shard only in RegisterEventHandler. The controller has
 	// SkipPubSub set, so Core starts no channel subscriptions and returns after that wait, without calling the handler.
-	return c.broker.RegisterBrokerEventHandler(noopBrokerEventHandler{})
+	return c.broker.RegisterEventHandler(noopBrokerEventHandler{})
 }
 
 // PublishControl publishes a control message to the node with nodeID, or to all nodes when nodeID is empty.
@@ -93,15 +93,5 @@ func (noopBrokerEventHandler) HandlePublication(
 	useDelta bool,
 	prevPub *centrifuge.Publication,
 ) error {
-	return nil
-}
-
-// HandleJoin does nothing.
-func (noopBrokerEventHandler) HandleJoin(ch string, info *centrifuge.ClientInfo) error {
-	return nil
-}
-
-// HandleLeave does nothing.
-func (noopBrokerEventHandler) HandleLeave(ch string, info *centrifuge.ClientInfo) error {
 	return nil
 }

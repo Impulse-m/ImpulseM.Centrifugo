@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	"github.com/centrifugal/centrifugo/v6/internal/configtypes"
+	"github.com/centrifugal/centrifugo/v6/internal/pgemptymeta"
+	"github.com/centrifugal/centrifugo/v6/internal/pgforward"
 	"github.com/centrifugal/centrifugo/v6/internal/pgoutbox"
 	"github.com/centrifugal/centrifugo/v6/internal/pgschema"
 	"github.com/centrifugal/centrifugo/v6/internal/pgshard"
@@ -28,10 +31,19 @@ import (
 //go:embed internal/sql/schema.sql
 var postgresSchemaTemplate string
 
+//go:embed internal/sql/migrations/002.sql
+var schemaMigration2 string
+
+//go:embed internal/sql/migrations/003.sql
+var schemaMigration3 string
+
+//go:embed internal/sql/migrations/004.sql
+var schemaMigration4 string
+
 // schemaVersion is the current schema version. Bump when adding migrations
 // or when the schema.sql template changes in a way that requires re-running
 // the CREATE OR REPLACE on existing installs.
-var schemaVersion = 1
+var schemaVersion = 4
 
 // schemaMigrations maps target version to a migration SQL TEMPLATE. Each
 // template uses the same placeholders as `schema.sql`:
@@ -53,7 +65,11 @@ var schemaVersion = 1
 // reflect the latest shape — fresh installs run only the DDL, not the
 // migration chain. Migrations and `schema.sql` must converge on the same
 // end state; CI tests pin this invariant per release.
-var schemaMigrations = map[int]string{}
+var schemaMigrations = map[int]string{
+	2: schemaMigration2,
+	3: schemaMigration3,
+	4: schemaMigration4,
+}
 
 func init() {
 	pgschema.ValidateMigrationMap("pgmapbroker", schemaVersion, schemaMigrations)
@@ -133,9 +149,9 @@ func splitSchemaSQL(sql string) (ddl, funcs string) {
 // EnsureSchema iterates over both jsonbPrefix and binaryPrefix to manage
 // both table sets regardless of the active mode.
 type pgNames struct {
-	stream, state, meta, idempotency, shardLock, schemaVersion string // table names (active variant)
-	publish, remove, expireKeys                                string // function names (active variant)
-	notifyChannel                                              string // pg_notify channel name (active variant)
+	stream, state, meta, idempotency, removed, shardLock, schemaVersion string // table names (active variant)
+	publish, remove, expireKeys, ensureMeta                             string // function names (active variant)
+	notifyChannel                                                       string // pg_notify channel name (active variant)
 
 	// jsonbPrefix and binaryPrefix are the two full prefix strings for this
 	// broker's user TablePrefix, used by EnsureSchema to manage both variants.
@@ -159,11 +175,13 @@ func newPgNames(userPrefix string, binary bool) pgNames {
 		state:         p + "state",
 		meta:          p + "meta",
 		idempotency:   p + "idempotency",
+		removed:       p + "removed",
 		shardLock:     p + "shard_lock",
 		schemaVersion: p + "schema_version",
 		publish:       p + "publish",
 		remove:        p + "remove",
 		expireKeys:    p + "expire_keys",
+		ensureMeta:    p + "ensure_meta",
 		notifyChannel: p + "stream_notify",
 		jsonbPrefix:   jsonbPrefix,
 		binaryPrefix:  binaryPrefix,
@@ -210,8 +228,8 @@ type PostgresMapBroker struct {
 	running      atomic.Bool
 	cancelCtx    context.Context
 	cancelFunc   context.CancelFunc
-	notifyCh     chan struct{} // nil when UseNotify is false
-	// wg tracks the goroutines started by RegisterBrokerEventHandler.
+	notifier     *pgoutbox.Notifier // nil when UseNotify is false
+	// wg tracks the goroutines started by RegisterEventHandler.
 	wg sync.WaitGroup
 
 	// workersInitialized[i] flips true once shard i's outbox worker completes
@@ -227,6 +245,13 @@ type PostgresMapBroker struct {
 	// NOTIFY-driven delivery so they publish only after LISTEN is bound.
 	// Production tolerates the race because PollInterval is the fallback.
 	notifyListenerReady atomic.Bool
+
+	emptyMetaKeeper *pgemptymeta.Lazy
+	// subscribed has the channels with an initial meta TTL between Subscribe
+	// and Unsubscribe, for emptyMetaKeeper. The hub can't tell: a wrapper may
+	// subscribe to a channel which has no subscribers of its own, the source
+	// of derived channels for example.
+	subscribed sync.Map
 }
 
 var _ centrifuge.MapBroker = (*PostgresMapBroker)(nil)
@@ -447,7 +472,7 @@ func NewPostgresMapBroker(n *centrifuge.Node, conf PostgresMapBrokerConfig) (*Po
 	ctx := context.Background()
 
 	// Configure primary pool
-	poolConfig, err := pgxpool.ParseConfig(conf.DSN)
+	poolConfig, err := tools.ParsePostgresDSN(conf.DSN)
 	if err != nil {
 		return nil, fmt.Errorf("postgres map broker: parse config: %w", err)
 	}
@@ -486,9 +511,9 @@ func NewPostgresMapBroker(n *centrifuge.Node, conf PostgresMapBrokerConfig) (*Po
 	e.sampler = newMapMetricsSampler(e)
 
 	if conf.UseNotify {
-		e.notifyCh = make(chan struct{}, 1)
+		e.notifier = pgoutbox.NewNotifier(conf.NumShards)
 		if conf.NotifyDSN != "" {
-			nCfg, err := pgxpool.ParseConfig(conf.NotifyDSN)
+			nCfg, err := tools.ParsePostgresDSN(conf.NotifyDSN)
 			if err != nil {
 				pool.Close()
 				cancel()
@@ -517,7 +542,7 @@ func NewPostgresMapBroker(n *centrifuge.Node, conf PostgresMapBrokerConfig) (*Po
 	// Create replica pools if configured
 	if len(conf.ReplicaDSN) > 0 {
 		for _, connStr := range conf.ReplicaDSN {
-			replicaConfig, err := pgxpool.ParseConfig(connStr)
+			replicaConfig, err := tools.ParsePostgresDSN(connStr)
 			if err != nil {
 				pool.Close()
 				for _, rp := range e.readPools {
@@ -553,6 +578,16 @@ func NewPostgresMapBroker(n *centrifuge.Node, conf PostgresMapBrokerConfig) (*Po
 		}
 	}
 
+	e.emptyMetaKeeper = pgemptymeta.NewLazy(pool, e.names.meta, e.isSubscribed, func(k *pgemptymeta.Keeper) {
+		if e.cancelCtx.Err() != nil {
+			return
+		}
+		e.goWorker(func() {
+			k.Run(e.cancelCtx, n.Config().ClientChannelPositionCheckDelay, func(err error) {
+				e.logErrorMsg("error keeping meta of empty channels", err)
+			})
+		})
+	})
 	return e, nil
 }
 
@@ -578,17 +613,6 @@ func (e *PostgresMapBroker) RegisterEventHandler(h centrifuge.BrokerEventHandler
 		return errors.New("postgres map broker: already running")
 	}
 
-	// Pre-initialize the outbox cursor before launching worker goroutines so
-	// that any message published after RegisterEventHandler returns is
-	// guaranteed to be delivered. Without this, a goroutine scheduled late
-	// could call initOutboxCursor after a message was already inserted, see
-	// that ID as MAX(id), and silently skip it.
-	initialCursor, err := e.initOutboxCursor(e.cancelCtx, e.pool)
-	if err != nil {
-		e.logErrorMsg("pre-init outbox cursor", err)
-		initialCursor = 0
-	}
-
 	if len(e.readPools) > 0 {
 		pgshard.LogCheck(e.cancelCtx, e.pool, e.logErrorMsg)
 	}
@@ -596,21 +620,38 @@ func (e *PostgresMapBroker) RegisterEventHandler(h centrifuge.BrokerEventHandler
 	if e.conf.Broker != nil {
 		// When inner Broker is configured, register it for PUB/SUB fan-out
 		// and use advisory lock workers to ensure only one node per shard polls.
-		if err := e.conf.Broker.RegisterBrokerEventHandler(h); err != nil {
+		if err := e.conf.Broker.RegisterEventHandler(h); err != nil {
 			return fmt.Errorf("postgres map broker: register inner broker: %w", err)
 		}
 		for i := 0; i < e.conf.NumShards; i++ {
-			e.goWorker(func() { e.runOutboxWorkerWithLock(i, initialCursor) })
+			e.goWorker(func() { e.runOutboxWorkerWithLock(i) })
 		}
 	} else {
-		if e.conf.UseNotify {
-			e.goWorker(e.runNotificationListener)
-		}
 		// Start outbox workers: one per shard. Per-shard serialization (FOR UPDATE
 		// on shard_lock) + one-shard-per-worker eliminates BIGSERIAL gaps.
-		for i := 0; i < e.conf.NumShards; i++ {
-			e.goWorker(func() { e.runOutboxWorker(i, initialCursor) })
+		// Read the cursors before launching worker goroutines, so that any
+		// message committed after RegisterEventHandler returns is delivered: a
+		// goroutine scheduled late could see the id of that message as MAX(id)
+		// and skip it. A cursor must not default to 0 when the read fails, all
+		// the rows kept would be delivered again.
+		cursors := make([]int64, e.conf.NumShards)
+		for i := range cursors {
+			pool, _ := e.outboxWorkerConfig(i)
+			cursor, err := e.initOutboxCursor(e.cancelCtx, pool, i)
+			if err != nil {
+				return fmt.Errorf("postgres map broker: init outbox cursor of shard %d: %w", i, err)
+			}
+			cursors[i] = cursor
 		}
+		for i, cursor := range cursors {
+			e.goWorker(func() { e.runOutboxWorker(i, cursor) })
+		}
+	}
+
+	// The listener wakes the workers of both kinds: with a fan-out Broker,
+	// the worker of a shard on the node holding the shard's lock.
+	if e.conf.UseNotify {
+		e.goWorker(e.runNotificationListener)
 	}
 
 	e.goWorker(e.runTTLExpirationWorker)
@@ -785,49 +826,8 @@ func (e *PostgresMapBroker) migrationVariants(template string) []pgschema.Migrat
 	}
 }
 
-// runMigrationsUnderLock acquires the migration advisory lock, re-reads
-// schema_version inside the lock (in case another node finished the upgrade
-// while we were waiting), and applies pending migrations sequentially. Each
-// migration runs in its own transaction with an atomic version bump; failure
-// of any migration rolls back its tx and returns the error, leaving the DB
-// at the last successfully-committed version.
-func (e *PostgresMapBroker) runMigrationsUnderLock(ctx context.Context, label string) error {
-	release, err := pgschema.AcquireMigrationLock(ctx, e.pool, label)
-	if err != nil {
-		return err
-	}
-	defer release()
-
-	dbVersion, isFresh, err := pgschema.ReadSchemaVersion(ctx, e.pool, e.names.schemaVersion)
-	if err != nil {
-		return err
-	}
-	if isFresh {
-		// Another node dropped the schema while we were waiting (operator
-		// intervention). Bail out — the outer EnsureSchema's DDL path will
-		// rebuild from scratch.
-		return nil
-	}
-	// Recheck downgrade inside the lock: the dbVersion may have advanced past
-	// schemaVersion while we waited (the other migrator was running a newer
-	// binary).
-	if err := pgschema.CheckDowngrade(label, dbVersion, schemaVersion); err != nil {
-		return err
-	}
-	for v := dbVersion + 1; v <= schemaVersion; v++ {
-		sql, ok := schemaMigrations[v]
-		if !ok {
-			// init() already validated contiguity — reaching here means a
-			// concurrent map mutation in a test forgot cleanup. Fail loud.
-			return fmt.Errorf("%s: missing schemaMigrations[%d] at runtime (schemaVersion=%d)", label, v, schemaVersion)
-		}
-		if err := pgschema.ApplyMigrationInTx(ctx, e.pool, label, v, e.migrationVariants(sql)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
+// EnsureSchema creates or upgrades the schema of both variants. Every node
+// runs it on start, against the same database.
 func (e *PostgresMapBroker) EnsureSchema(ctx context.Context) error {
 	const label = "pgmapbroker"
 
@@ -840,36 +840,35 @@ func (e *PostgresMapBroker) EnsureSchema(ctx context.Context) error {
 		return err
 	}
 
-	// 2. Fast path: version matches AND the primary table exists. Reconcile
-	//    shard_lock (load-bearing, see comment in reconcileShardLock), refresh
-	//    the partition lookahead, and return without touching DDL.
-	if !isFresh && dbVersion == schemaVersion {
-		// Probe BOTH variants' primary tables, not just the active one. The two
-		// variants (jsonb + binary) are created by separate Exec calls, so a
-		// partial fresh install can commit one variant's DDL (including its
-		// schema_version row) and fail the other's on a transient error. Probing
-		// only the active variant would then take the fast path and fail in
-		// reconcileShardLock (which touches both variants) on the missing tables,
-		// before ever reaching the idempotent DDL that recreates them — wedging
-		// the broker on every subsequent restart. If a variant is missing, fall
-		// through and re-apply DDL (idempotent) to self-heal.
-		if e.bothVariantsPresent(ctx) {
-			if err := e.reconcileShardLock(ctx); err != nil {
-				return err
-			}
-			// Partitions are the one part of the schema that expires: the
-			// lookahead window advances with the calendar, so a node coming
-			// back after the cluster was down longer than
-			// PartitionLookaheadDays finds today's partition missing. Without
-			// this the gap stays open until the partition worker's first tick
-			// — a full CleanupInterval of publishes failing with "no partition
-			// for value". pgstreambroker and the Postgres controller already
-			// close it on their fast paths.
-			return e.ensurePartitionedStream(ctx)
-		}
+	// 2. Fast path: version matches AND the primary tables exist, without
+	//    the lock.
+	if done, err := e.ensureCurrentSchema(ctx, dbVersion, isFresh); done || err != nil {
+		return err
 	}
 
-	// 3. Reject downgrade. A binary running schemaVersion=N against a DB at
+	// 3. Everything else runs under a Postgres advisory lock, so nodes
+	//    starting together create or upgrade the schema one after another.
+	//    A migration must not run while another node runs the DDL: on a fresh
+	//    install the DDL commits schema_version = 1 before its functions, and
+	//    a node reading that version would run the migrations, whose CREATE
+	//    OR REPLACE FUNCTION fails on a function the DDL creates meanwhile.
+	release, err := pgschema.AcquireMigrationLock(ctx, e.pool, label)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	// 4. Re-read schema_version inside the lock: another node may have
+	//    created or upgraded the schema while we were waiting.
+	dbVersion, isFresh, err = pgschema.ReadSchemaVersion(ctx, e.pool, e.names.schemaVersion)
+	if err != nil {
+		return err
+	}
+	if done, err := e.ensureCurrentSchema(ctx, dbVersion, isFresh); done || err != nil {
+		return err
+	}
+
+	// 5. Reject downgrade. A binary running schemaVersion=N against a DB at
 	//    M>N has no way to roll back the M-only migrations that may have
 	//    altered table shapes.
 	if !isFresh {
@@ -878,12 +877,7 @@ func (e *PostgresMapBroker) EnsureSchema(ctx context.Context) error {
 		}
 	}
 
-	// 4. Run pending migrations BEFORE DDL, under a Postgres advisory lock so
-	//    a rolling deploy can't race two nodes through the same migration
-	//    chain. Within the lock we RE-READ schema_version — another node may
-	//    have completed the upgrade while we were waiting on the lock, in
-	//    which case the migration loop is a no-op for us. The lock is
-	//    released before DDL, which is idempotent and safely concurrent.
+	// 6. Run pending migrations BEFORE DDL.
 	//
 	//      (a) Migrations before DDL because the DDL template (`schema.sql`)
 	//          reflects the LATEST shape and may contain
@@ -896,28 +890,48 @@ func (e *PostgresMapBroker) EnsureSchema(ctx context.Context) error {
 	//    Fresh-install case (isFresh=true) skips this loop: there's nothing
 	//    to upgrade from, and DDL produces the baseline at the latest shape.
 	if !isFresh {
-		if err := e.runMigrationsUnderLock(ctx, label); err != nil {
-			return err
+		for v := dbVersion + 1; v <= schemaVersion; v++ {
+			sql, ok := schemaMigrations[v]
+			if !ok {
+				// init() already validated contiguity — reaching here means a
+				// concurrent map mutation in a test forgot cleanup. Fail loud.
+				return fmt.Errorf("%s: missing schemaMigrations[%d] at runtime (schemaVersion=%d)", label, v, schemaVersion)
+			}
+			if err := pgschema.ApplyMigrationInTx(ctx, e.pool, label, v, e.migrationVariants(sql)); err != nil {
+				return err
+			}
 		}
 	}
 
-	// 5. Render and run DDL for both variants. Fresh install creates
+	// 7. Render and run DDL for both variants. Fresh install creates
 	//    everything at the latest shape; upgrade is idempotent and picks up
-	//    new functions / indexes from schema.sql.
+	//    new functions from schema.sql. An upgrade runs the DDL of a variant
+	//    only if a table or index is missing, see pgschema.DDLObjectsExist.
 	jsonbSQL := renderSchema(e.names.jsonbPrefix, false)
 	binarySQL := renderSchema(e.names.binaryPrefix, true)
 	jsonbDDL, jsonbFuncs := splitSchemaSQL(jsonbSQL)
 	binaryDDL, binaryFuncs := splitSchemaSQL(binarySQL)
-	for _, sql := range []string{jsonbDDL, binaryDDL, jsonbFuncs, binaryFuncs} {
-		if sql == "" {
-			continue
+	for _, ddl := range []string{jsonbDDL, binaryDDL} {
+		if !isFresh {
+			exist, err := pgschema.DDLObjectsExist(ctx, e.pool, ddl)
+			if err != nil {
+				return err
+			}
+			if exist {
+				continue
+			}
 		}
-		if err := e.execSchemaWithRetry(ctx, sql); err != nil {
+		if err := e.execSchemaWithRetry(ctx, ddl); err != nil {
+			return err
+		}
+	}
+	for _, funcs := range []string{jsonbFuncs, binaryFuncs} {
+		if err := e.execSchemaWithRetry(ctx, funcs); err != nil {
 			return err
 		}
 	}
 
-	// 6. Populate/trim shard_lock and ensure the partitioned stream is set up.
+	// 8. Populate/trim shard_lock and ensure the partitioned stream is set up.
 	if err := e.reconcileShardLock(ctx); err != nil {
 		return err
 	}
@@ -925,7 +939,7 @@ func (e *PostgresMapBroker) EnsureSchema(ctx context.Context) error {
 		return err
 	}
 
-	// 7. Final schema_version write. For an upgrade, the migration txs have
+	// 9. Final schema_version write. For an upgrade, the migration txs have
 	//    already set it; this UPDATE is a no-op. For a fresh install the
 	//    schema.sql DDL inserted (1, 1), and this UPDATE bumps it to the
 	//    current schemaVersion. Fatal on failure — leaving a fresh install
@@ -933,16 +947,65 @@ func (e *PostgresMapBroker) EnsureSchema(ctx context.Context) error {
 	return pgschema.SetSchemaVersion(ctx, e.pool, label, schemaVersion, e.versionTables())
 }
 
-// Subscribe delegates to inner Broker when configured, otherwise no-op.
+// ensureCurrentSchema is EnsureSchema's fast path: if the schema is at the
+// current version and both variants' primary tables exist, it reconciles
+// shard_lock, refreshes the partition lookahead and reports done.
+func (e *PostgresMapBroker) ensureCurrentSchema(ctx context.Context, dbVersion int, isFresh bool) (bool, error) {
+	if isFresh || dbVersion != schemaVersion {
+		return false, nil
+	}
+	// Probe BOTH variants' primary tables, not just the active one. The two
+	// variants (jsonb + binary) are created by separate Exec calls, so a
+	// partial fresh install can commit one variant's DDL (including its
+	// schema_version row) and fail the other's on a transient error. Probing
+	// only the active variant would then take the fast path and fail in
+	// reconcileShardLock (which touches both variants) on the missing tables,
+	// before ever reaching the idempotent DDL that recreates them — wedging
+	// the broker on every subsequent restart. If a variant is missing, fall
+	// through and re-apply DDL (idempotent) to self-heal.
+	if !e.bothVariantsPresent(ctx) {
+		return false, nil
+	}
+	if err := e.reconcileShardLock(ctx); err != nil {
+		return true, err
+	}
+	// Partitions are the one part of the schema that expires: the
+	// lookahead window advances with the calendar, so a node coming
+	// back after the cluster was down longer than
+	// PartitionLookaheadDays finds today's partition missing. Without
+	// this the gap stays open until the partition worker's first tick
+	// — a full CleanupInterval of publishes failing with "no partition
+	// for value". pgstreambroker and the Postgres controller already
+	// close it on their fast paths.
+	return true, e.ensurePartitionedStream(ctx)
+}
+
+// Subscribe delegates to inner Broker when configured, and has the meta of
+// the channels kept while they are empty.
 func (e *PostgresMapBroker) Subscribe(channels ...string) error {
 	if e.conf.Broker != nil {
-		return e.conf.Broker.Subscribe(channels...)
+		if err := e.conf.Broker.Subscribe(channels...); err != nil {
+			return err
+		}
+	}
+	now := time.Now()
+	for _, ch := range channels {
+		chOpts, err := centrifuge.ResolveAndValidateMapChannelOptions(e.node.Config().Map.GetMapChannelOptions, ch)
+		if err != nil || !e.emptyMetaFor(chOpts).keep {
+			continue
+		}
+		e.subscribed.Store(ch, struct{}{})
+		e.emptyMetaKeeper.Get().Schedule(ch, 0, now)
 	}
 	return nil
 }
 
-// Unsubscribe delegates to inner Broker when configured, otherwise no-op.
+// Unsubscribe delegates to inner Broker when configured.
 func (e *PostgresMapBroker) Unsubscribe(channels ...string) error {
+	for _, ch := range channels {
+		e.subscribed.Delete(ch)
+	}
+	e.emptyMetaKeeper.Started().Forget(channels...)
 	if e.conf.Broker != nil {
 		return e.conf.Broker.Unsubscribe(channels...)
 	}
@@ -1095,6 +1158,9 @@ func (e *PostgresMapBroker) Publish(ctx context.Context, ch string, key string, 
 	newPos := centrifuge.StreamPosition{Offset: uint64(channelOffset), Epoch: epoch}
 
 	if suppressed {
+		if err := e.expireUnusedMeta(ctx, ch, chOpts, channelOffset); err != nil {
+			return centrifuge.MapUpdateResult{}, err
+		}
 		result := centrifuge.MapUpdateResult{
 			Position:       newPos,
 			Suppressed:     true,
@@ -1125,6 +1191,19 @@ func (e *PostgresMapBroker) Remove(ctx context.Context, ch string, key string, o
 	if chOpts.Mode.IsEphemeral() {
 		if opts.ExpectedPosition != nil {
 			return centrifuge.MapUpdateResult{}, errors.New("CAS (ExpectedPosition) requires recoverable or persistent mode")
+		}
+		if opts.Version > 0 {
+			return centrifuge.MapUpdateResult{}, errors.New("version-based dedup requires recoverable or persistent mode")
+		}
+	}
+
+	var keyVersion *int64
+	var keyVersionEpoch *string
+	if opts.Version > 0 {
+		v := int64(opts.Version)
+		keyVersion = &v
+		if opts.VersionEpoch != "" {
+			keyVersionEpoch = &opts.VersionEpoch
 		}
 	}
 
@@ -1176,12 +1255,12 @@ func (e *PostgresMapBroker) Remove(ctx context.Context, ch string, key string, o
 	var clientID, userID *string
 	err = e.pool.QueryRow(ctx, fmt.Sprintf(`
 		SELECT result_id, channel_offset, epoch, suppressed, suppress_reason, current_data, current_offset
-		FROM %s($1, $2, $3::interval, $4, $5, $6, $7::interval, $8, $9, $10)
+		FROM %s($1, $2, $3::interval, $4, $5, $6, $7::interval, $8, $9, $10, $11, $12)
 	`, e.names.remove),
 		ch, key, metaTTL, expectedOffset, expectedEpoch,
 		idempotencyKey, idempotencyTTL,
 		clientID, userID,
-		numShards,
+		numShards, keyVersion, keyVersionEpoch,
 	).Scan(&id, &channelOffset, &epoch, &suppressed, &suppressReason, &currentData, &currentOffset)
 
 	if err != nil {
@@ -1191,6 +1270,9 @@ func (e *PostgresMapBroker) Remove(ctx context.Context, ch string, key string, o
 	newPos := centrifuge.StreamPosition{Offset: uint64(channelOffset), Epoch: epoch}
 
 	if suppressed {
+		if err := e.expireUnusedMeta(ctx, ch, chOpts, channelOffset); err != nil {
+			return centrifuge.MapUpdateResult{}, err
+		}
 		result := centrifuge.MapUpdateResult{
 			Position:       newPos,
 			Suppressed:     true,
@@ -1212,22 +1294,29 @@ func (e *PostgresMapBroker) Remove(ctx context.Context, ch string, key string, o
 func (e *PostgresMapBroker) ReadState(ctx context.Context, ch string, opts centrifuge.MapReadStateOptions) (centrifuge.MapStateResult, error) {
 	pool := e.getReadPool(ch, opts.AllowCached)
 
-	_, err := centrifuge.ResolveAndValidateMapChannelOptions(e.node.Config().Map.GetMapChannelOptions, ch)
+	chOpts, err := centrifuge.ResolveAndValidateMapChannelOptions(e.node.Config().Map.GetMapChannelOptions, ch)
 	if err != nil {
 		return centrifuge.MapStateResult{}, err
 	}
 
-	// Limit=0 with no key: return just stream position, no transaction needed.
-	if opts.Limit == 0 && opts.Key == "" {
-		return e.readStatePosition(ctx, pool, ch, opts)
-	}
-
-	// Single key lookup (CAS read): batch meta + key query.
+	// Single key lookup (CAS read): batch meta + key query. It gives no
+	// position to subscribe from, so it creates no epoch.
 	if opts.Key != "" {
 		return e.readStateKey(ctx, pool, ch, opts)
 	}
 
-	// Full/paginated state read (chOpts already resolved above).
+	em := e.emptyMetaFor(chOpts)
+	return withEmptyMeta(ctx, e, pool, ch, em, func(pool *pgxpool.Pool) (centrifuge.MapStateResult, error) {
+		// Limit=0: return just stream position, no transaction needed.
+		if opts.Limit == 0 {
+			return e.readStatePosition(ctx, pool, ch, opts, em)
+		}
+		return e.readStatePage(ctx, pool, ch, opts, em)
+	})
+}
+
+// readStatePage is the full/paginated state read.
+func (e *PostgresMapBroker) readStatePage(ctx context.Context, pool *pgxpool.Pool, ch string, opts centrifuge.MapReadStateOptions, em emptyMeta) (centrifuge.MapStateResult, error) {
 	limit := opts.Limit
 	if limit < 0 {
 		limit = 100000
@@ -1264,10 +1353,9 @@ func (e *PostgresMapBroker) ReadState(ctx context.Context, ch string, opts centr
 	}
 
 	// Pipelined batch: meta + state in a single round trip with REPEATABLE READ.
-	metaQuery := fmt.Sprintf(`SELECT top_offset, epoch FROM %s WHERE channel = $1`, e.names.meta)
 	batch := &pgx.Batch{}
 	batch.Queue("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-	batch.Queue(metaQuery, ch)
+	batch.Queue(e.metaQuery(), ch, em.ttl)
 	batch.Queue(stateQuery, stateArgs...)
 	batch.Queue("COMMIT")
 
@@ -1280,9 +1368,7 @@ func (e *PostgresMapBroker) ReadState(ctx context.Context, ch string, opts centr
 	}
 
 	// Read meta.
-	var topOffset int64
-	var epoch string
-	err = br.QueryRow().Scan(&topOffset, &epoch)
+	streamPos, err := e.scanMeta(br.QueryRow(), ch, em)
 	if errors.Is(err, pgx.ErrNoRows) {
 		_ = br.Close()
 		if opts.Revision != nil && opts.Revision.Epoch != "" {
@@ -1295,9 +1381,7 @@ func (e *PostgresMapBroker) ReadState(ctx context.Context, ch string, opts centr
 		return centrifuge.MapStateResult{}, err
 	}
 
-	streamPos := centrifuge.StreamPosition{Offset: uint64(topOffset), Epoch: epoch}
-
-	if opts.Revision != nil && opts.Revision.Epoch != "" && opts.Revision.Epoch != epoch {
+	if opts.Revision != nil && opts.Revision.Epoch != "" && opts.Revision.Epoch != streamPos.Epoch {
 		_ = br.Close()
 		return centrifuge.MapStateResult{Position: streamPos}, centrifuge.ErrorUnrecoverablePosition
 	}
@@ -1362,12 +1446,8 @@ func (e *PostgresMapBroker) ReadState(ctx context.Context, ch string, opts centr
 
 // readStatePosition returns just the stream position for a channel (no state entries).
 // Used when Limit=0 with no key filter — a single meta query, no transaction needed.
-func (e *PostgresMapBroker) readStatePosition(ctx context.Context, pool *pgxpool.Pool, ch string, opts centrifuge.MapReadStateOptions) (centrifuge.MapStateResult, error) {
-	var topOffset int64
-	var epoch string
-	err := pool.QueryRow(ctx, fmt.Sprintf(
-		`SELECT top_offset, epoch FROM %s WHERE channel = $1`, e.names.meta), ch,
-	).Scan(&topOffset, &epoch)
+func (e *PostgresMapBroker) readStatePosition(ctx context.Context, pool *pgxpool.Pool, ch string, opts centrifuge.MapReadStateOptions, em emptyMeta) (centrifuge.MapStateResult, error) {
+	streamPos, err := e.scanMeta(pool.QueryRow(ctx, e.metaQuery(), ch, em.ttl), ch, em)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if opts.Revision != nil && opts.Revision.Epoch != "" {
 			return centrifuge.MapStateResult{}, centrifuge.ErrorUnrecoverablePosition
@@ -1377,8 +1457,7 @@ func (e *PostgresMapBroker) readStatePosition(ctx context.Context, pool *pgxpool
 	if err != nil {
 		return centrifuge.MapStateResult{}, err
 	}
-	streamPos := centrifuge.StreamPosition{Offset: uint64(topOffset), Epoch: epoch}
-	if opts.Revision != nil && opts.Revision.Epoch != "" && opts.Revision.Epoch != epoch {
+	if opts.Revision != nil && opts.Revision.Epoch != "" && opts.Revision.Epoch != streamPos.Epoch {
 		return centrifuge.MapStateResult{Position: streamPos}, centrifuge.ErrorUnrecoverablePosition
 	}
 	return centrifuge.MapStateResult{Position: streamPos}, nil
@@ -1468,14 +1547,26 @@ func (e *PostgresMapBroker) readStateKey(ctx context.Context, pool *pgxpool.Pool
 func (e *PostgresMapBroker) ReadStream(ctx context.Context, ch string, opts centrifuge.MapReadStreamOptions) (centrifuge.MapStreamResult, error) {
 	pool := e.getReadPool(ch, opts.AllowCached)
 
-	if opts.Filter.Limit == 0 {
-		// Position check only — single meta query, no stream read needed.
-		return e.readStreamPosition(ctx, pool, ch)
+	chOpts, err := centrifuge.ResolveAndValidateMapChannelOptions(e.node.Config().Map.GetMapChannelOptions, ch)
+	if err != nil {
+		return centrifuge.MapStreamResult{}, err
 	}
 
+	em := e.emptyMetaFor(chOpts)
+	return withEmptyMeta(ctx, e, pool, ch, em, func(pool *pgxpool.Pool) (centrifuge.MapStreamResult, error) {
+		if opts.Filter.Limit == 0 {
+			// Position check only — single meta query, no stream read needed.
+			return e.readStreamPosition(ctx, pool, ch, em)
+		}
+		return e.readStreamPage(ctx, pool, ch, opts, em)
+	})
+}
+
+func (e *PostgresMapBroker) readStreamPage(ctx context.Context, pool *pgxpool.Pool, ch string, opts centrifuge.MapReadStreamOptions, em emptyMeta) (centrifuge.MapStreamResult, error) {
 	sinceOffset := int64(0)
 	if opts.Filter.Since != nil {
-		sinceOffset = int64(opts.Filter.Since.Offset)
+		// Offsets are BIGINT in PostgreSQL. One more must fit too.
+		sinceOffset = int64(min(opts.Filter.Since.Offset, math.MaxInt64-1))
 	}
 
 	limit := opts.Filter.Limit
@@ -1497,7 +1588,7 @@ func (e *PostgresMapBroker) ReadStream(ctx context.Context, ch string, opts cent
 		}
 		if unlimited {
 			streamQuery = fmt.Sprintf(`
-				SELECT key, data, tags, channel_offset, removed, client_id, user_id, conn_info, chan_info
+				SELECT key, data, tags, channel_offset, removed, client_id, user_id, conn_info, chan_info, prev_tags
 				FROM %s
 				WHERE channel = $1 AND channel_offset < $2
 				  AND epoch = (SELECT epoch FROM %s WHERE channel = $1)
@@ -1505,7 +1596,7 @@ func (e *PostgresMapBroker) ReadStream(ctx context.Context, ch string, opts cent
 			`, streamTable, metaTable)
 		} else {
 			streamQuery = fmt.Sprintf(`
-				SELECT key, data, tags, channel_offset, removed, client_id, user_id, conn_info, chan_info
+				SELECT key, data, tags, channel_offset, removed, client_id, user_id, conn_info, chan_info, prev_tags
 				FROM %s
 				WHERE channel = $1 AND channel_offset < $2
 				  AND epoch = (SELECT epoch FROM %s WHERE channel = $1)
@@ -1516,7 +1607,7 @@ func (e *PostgresMapBroker) ReadStream(ctx context.Context, ch string, opts cent
 	} else {
 		if unlimited {
 			streamQuery = fmt.Sprintf(`
-				SELECT key, data, tags, channel_offset, removed, client_id, user_id, conn_info, chan_info
+				SELECT key, data, tags, channel_offset, removed, client_id, user_id, conn_info, chan_info, prev_tags
 				FROM %s
 				WHERE channel = $1 AND channel_offset > $2
 				  AND epoch = (SELECT epoch FROM %s WHERE channel = $1)
@@ -1524,7 +1615,7 @@ func (e *PostgresMapBroker) ReadStream(ctx context.Context, ch string, opts cent
 			`, streamTable, metaTable)
 		} else {
 			streamQuery = fmt.Sprintf(`
-				SELECT key, data, tags, channel_offset, removed, client_id, user_id, conn_info, chan_info
+				SELECT key, data, tags, channel_offset, removed, client_id, user_id, conn_info, chan_info, prev_tags
 				FROM %s
 				WHERE channel = $1 AND channel_offset > $2
 				  AND epoch = (SELECT epoch FROM %s WHERE channel = $1)
@@ -1537,14 +1628,13 @@ func (e *PostgresMapBroker) ReadStream(ctx context.Context, ch string, opts cent
 	// For reverse without Since, we need topOffset to set sinceOffset.
 	// Fall back to transactional path for this case.
 	if opts.Filter.Reverse && opts.Filter.Since == nil {
-		return e.readStreamTx(ctx, pool, ch, opts, streamQuery, unlimited, limit)
+		return e.readStreamTx(ctx, pool, ch, em, streamQuery, unlimited, limit)
 	}
 
 	// Pipelined batch: meta + stream in a single round trip, with REPEATABLE READ for consistency.
-	metaQuery := fmt.Sprintf(`SELECT top_offset, epoch FROM %s WHERE channel = $1`, e.names.meta)
 	batch := &pgx.Batch{}
 	batch.Queue("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-	batch.Queue(metaQuery, ch)
+	batch.Queue(e.metaQuery(), ch, em.ttl)
 	if unlimited {
 		batch.Queue(streamQuery, ch, sinceOffset)
 	} else {
@@ -1561,9 +1651,7 @@ func (e *PostgresMapBroker) ReadStream(ctx context.Context, ch string, opts cent
 	}
 
 	// Read meta.
-	var topOffset int64
-	var epoch string
-	err := br.QueryRow().Scan(&topOffset, &epoch)
+	streamPos, err := e.scanMeta(br.QueryRow(), ch, em)
 	if errors.Is(err, pgx.ErrNoRows) {
 		_ = br.Close()
 		return centrifuge.MapStreamResult{}, nil
@@ -1573,10 +1661,8 @@ func (e *PostgresMapBroker) ReadStream(ctx context.Context, ch string, opts cent
 		return centrifuge.MapStreamResult{}, err
 	}
 
-	streamPos := centrifuge.StreamPosition{Offset: uint64(topOffset), Epoch: epoch}
-
 	// Validate epoch if provided.
-	if opts.Filter.Since != nil && opts.Filter.Since.Epoch != "" && opts.Filter.Since.Epoch != epoch {
+	if opts.Filter.Since != nil && opts.Filter.Since.Epoch != "" && opts.Filter.Since.Epoch != streamPos.Epoch {
 		_ = br.Close()
 		return centrifuge.MapStreamResult{}, centrifuge.ErrorUnrecoverablePosition
 	}
@@ -1588,7 +1674,7 @@ func (e *PostgresMapBroker) ReadStream(ctx context.Context, ch string, opts cent
 		return centrifuge.MapStreamResult{}, err
 	}
 
-	allocHint := limit
+	allocHint := min(limit, 1001)
 	if unlimited {
 		allocHint = 64
 	}
@@ -1596,7 +1682,7 @@ func (e *PostgresMapBroker) ReadStream(ctx context.Context, ch string, opts cent
 	backing := make([]centrifuge.Publication, 0, allocHint)
 	pubs := make([]*centrifuge.Publication, 0, allocHint)
 	// Column order: key(0), data(1), tags(2), channel_offset(3), removed(4),
-	//               client_id(5), user_id(6), conn_info(7), chan_info(8).
+	//               client_id(5), user_id(6), conn_info(7), chan_info(8), prev_tags(9).
 	var fmts pgColFormats
 	for rows.Next() {
 		if fmts == nil {
@@ -1618,6 +1704,7 @@ func (e *PostgresMapBroker) ReadStream(ctx context.Context, ch string, opts cent
 				ChanInfo: e.rawDataBytes(&arena, raw[8], fmts[8]),
 			}
 		}
+		p.PrevTags = pgRawPrevTags(raw[9])
 		pubs = append(pubs, p)
 	}
 	rows.Close()
@@ -1635,18 +1722,14 @@ func (e *PostgresMapBroker) ReadStream(ctx context.Context, ch string, opts cent
 
 // readStreamTx is a fallback for ReadStream when we need meta before building the query
 // (e.g., reverse without explicit Since needs topOffset). Uses REPEATABLE READ transaction.
-func (e *PostgresMapBroker) readStreamTx(ctx context.Context, pool *pgxpool.Pool, ch string, _ centrifuge.MapReadStreamOptions, streamQuery string, unlimited bool, limit int) (centrifuge.MapStreamResult, error) {
+func (e *PostgresMapBroker) readStreamTx(ctx context.Context, pool *pgxpool.Pool, ch string, em emptyMeta, streamQuery string, unlimited bool, limit int) (centrifuge.MapStreamResult, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return centrifuge.MapStreamResult{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var topOffset int64
-	var epoch string
-	err = tx.QueryRow(ctx, fmt.Sprintf(`
-		SELECT top_offset, epoch FROM %s WHERE channel = $1
-	`, e.names.meta), ch).Scan(&topOffset, &epoch)
+	streamPos, err := e.scanMeta(tx.QueryRow(ctx, e.metaQuery(), ch, em.ttl), ch, em)
 	if errors.Is(err, pgx.ErrNoRows) {
 		_ = tx.Rollback(ctx)
 		return centrifuge.MapStreamResult{}, nil
@@ -1655,7 +1738,7 @@ func (e *PostgresMapBroker) readStreamTx(ctx context.Context, pool *pgxpool.Pool
 		return centrifuge.MapStreamResult{}, err
 	}
 
-	sinceOffset := topOffset + 1
+	sinceOffset := int64(streamPos.Offset) + 1
 
 	var rows pgx.Rows
 	if unlimited {
@@ -1668,7 +1751,7 @@ func (e *PostgresMapBroker) readStreamTx(ctx context.Context, pool *pgxpool.Pool
 	}
 	defer rows.Close()
 
-	allocHint := limit
+	allocHint := min(limit, 1001)
 	if unlimited {
 		allocHint = 64
 	}
@@ -1696,29 +1779,26 @@ func (e *PostgresMapBroker) readStreamTx(ctx context.Context, pool *pgxpool.Pool
 				ChanInfo: e.rawDataBytes(&arena, raw[8], fmts[8]),
 			}
 		}
+		p.PrevTags = pgRawPrevTags(raw[9])
 		pubs = append(pubs, p)
 	}
 	if err := rows.Err(); err != nil {
 		return centrifuge.MapStreamResult{}, err
 	}
 
-	return centrifuge.MapStreamResult{Publications: pubs, Position: centrifuge.StreamPosition{Offset: uint64(topOffset), Epoch: epoch}}, nil
+	return centrifuge.MapStreamResult{Publications: pubs, Position: streamPos}, nil
 }
 
 // readStreamPosition returns just the stream position for a channel (Limit=0 case).
-func (e *PostgresMapBroker) readStreamPosition(ctx context.Context, pool *pgxpool.Pool, ch string) (centrifuge.MapStreamResult, error) {
-	var topOffset int64
-	var epoch string
-	err := pool.QueryRow(ctx, fmt.Sprintf(`
-		SELECT top_offset, epoch FROM %s WHERE channel = $1
-	`, e.names.meta), ch).Scan(&topOffset, &epoch)
+func (e *PostgresMapBroker) readStreamPosition(ctx context.Context, pool *pgxpool.Pool, ch string, em emptyMeta) (centrifuge.MapStreamResult, error) {
+	streamPos, err := e.scanMeta(pool.QueryRow(ctx, e.metaQuery(), ch, em.ttl), ch, em)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return centrifuge.MapStreamResult{}, nil
 	}
 	if err != nil {
 		return centrifuge.MapStreamResult{}, err
 	}
-	return centrifuge.MapStreamResult{Position: centrifuge.StreamPosition{Offset: uint64(topOffset), Epoch: epoch}}, nil
+	return centrifuge.MapStreamResult{Position: streamPos}, nil
 }
 
 // Stats returns state statistics.
@@ -1738,12 +1818,24 @@ func (e *PostgresMapBroker) Stats(ctx context.Context, ch string) (centrifuge.Ma
 }
 
 // Clear deletes all data for a channel.
+//
+// It takes the shard lock first, as publish, remove and expire_keys do.
+// Without it, Clear and a concurrent publish deadlock, as they lock rows of
+// the channel in a different order, and rows of a publish which commits
+// meanwhile are left. Read committed, as the DELETEs must see what was
+// committed while Clear waited for the lock.
 func (e *PostgresMapBroker) Clear(ctx context.Context, ch string, _ centrifuge.MapClearOptions) error {
-	tx, err := e.pool.Begin(ctx)
+	tx, err := e.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, fmt.Sprintf(
+		`SELECT 1 FROM %s WHERE shard_id = abs(hashtext($1)::bigint) %% $2 FOR UPDATE`, e.names.shardLock),
+		ch, e.conf.NumShards)
+	if err != nil {
+		return err
+	}
 	_, err = tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE channel = $1`, e.names.stream), ch)
 	if err != nil {
 		return err
@@ -1756,11 +1848,45 @@ func (e *PostgresMapBroker) Clear(ctx context.Context, ch string, _ centrifuge.M
 	if err != nil {
 		return err
 	}
+	_, err = tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE channel = $1`, e.names.removed), ch)
+	if err != nil {
+		return err
+	}
 	_, err = tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE channel = $1`, e.names.idempotency), ch)
 	if err != nil {
 		return err
 	}
+	// A channel without valid options is cleared too, nobody can be subscribed to it.
+	chOpts, err := centrifuge.ResolveAndValidateMapChannelOptions(e.node.Config().Map.GetMapChannelOptions, ch)
+	if err == nil && chOpts.Mode.HasStream() {
+		if err := e.insertClearMarker(ctx, tx, ch); err != nil {
+			return err
+		}
+	}
 	return tx.Commit(ctx)
+}
+
+// insertClearMarker makes connected subscribers load the cleared state now, not
+// after the next publication. The row has an epoch no subscriber has, so instead
+// of delivering it the server ends the subscription with insufficient state, and
+// the client subscribes again. A client which is subscribing at that moment, or
+// has a server-side subscription, is disconnected with it and reconnects. Reads
+// of the stream only return rows of the current epoch, so they never return it.
+//
+// The offset is not 0, which is delivered without a check of the epoch, and not
+// 1, which a subscriber without an epoch would take as its first publication.
+// Subscribers of ephemeral maps have no position to check: don't use it there.
+func (e *PostgresMapBroker) insertClearMarker(ctx context.Context, tx pgx.Tx, ch string) error {
+	_, err := tx.Exec(ctx, fmt.Sprintf(`
+		WITH marker AS (
+			INSERT INTO %s (channel, channel_offset, epoch, key, removed, shard_id)
+			VALUES ($1::text, 2, substr(md5(random()::text || random()::text), 1, 8), '', TRUE,
+				abs(hashtext($1::text)::bigint) %% $2)
+			RETURNING shard_id
+		)
+		SELECT pg_notify($3, shard_id::text) FROM marker
+	`, e.names.stream), ch, e.conf.NumShards, e.names.notifyChannel)
+	return err
 }
 
 // ============================================================================
@@ -1777,7 +1903,7 @@ func (e *PostgresMapBroker) runNotificationListener() {
 	l := &pgoutbox.NotificationListener{
 		Pool:     pool,
 		Channel:  e.names.notifyChannel,
-		NotifyCh: e.notifyCh,
+		Notifier: e.notifier,
 		ErrorFn:  e.logErrorMsg,
 		OnReady:  func() { e.notifyListenerReady.Store(true) },
 	}
@@ -1800,12 +1926,16 @@ func (e *PostgresMapBroker) outboxWorkerConfig(workerIdx int) (*pgxpool.Pool, []
 }
 
 // initOutboxCursor bootstraps an outbox worker cursor from the current
-// MAX(id) of the stream table. Used as the InitCursor callback for both
-// pgoutbox.Worker and pgoutbox.LockWorker.
-func (e *PostgresMapBroker) initOutboxCursor(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
+// MAX(id) of its shard in the stream table.
+//
+// The cursor is per shard: ids follow the commit order only within a shard, so
+// MAX(id) of the whole table may be ahead of a row of this shard which is not
+// committed yet. The pool must be the one the worker polls: a replica may not
+// have replayed the rows the primary already has.
+func (e *PostgresMapBroker) initOutboxCursor(ctx context.Context, pool *pgxpool.Pool, shardID int) (int64, error) {
 	var cursor int64
 	err := pool.QueryRow(ctx, fmt.Sprintf(
-		`SELECT COALESCE(MAX(id), 0) FROM %s`, e.names.stream)).Scan(&cursor)
+		`SELECT COALESCE(MAX(id), 0) FROM %s WHERE shard_id = $1`, e.names.stream), shardID).Scan(&cursor)
 	return cursor, err
 }
 
@@ -1834,7 +1964,9 @@ func (e *PostgresMapBroker) runOutboxWorker(workerIdx int, initialCursor int64) 
 		Pool:         pool,
 		ShardIDs:     shards,
 		PollInterval: e.conf.Outbox.PollInterval,
-		NotifyCh:     e.notifyCh,
+		NotifyCh:     e.notifier.C(workerIdx),
+		// A replica may not have replayed the notified rows yet.
+		EmptyReadRetryDelay: pgoutbox.EmptyReadRetryDelayFor(pool, e.pool),
 		InitCursor: func(ctx context.Context, p *pgxpool.Pool) (int64, error) {
 			return initialCursor, nil
 		},
@@ -1855,7 +1987,7 @@ func (e *PostgresMapBroker) runOutboxWorker(workerIdx int, initialCursor int64) 
 //
 // Thin wrapper around pgoutbox.LockWorker. All map-specific logic stays in
 // processOutboxBatch, called via a closure that captures a per-worker buf.
-func (e *PostgresMapBroker) runOutboxWorkerWithLock(workerIdx int, initialCursor int64) {
+func (e *PostgresMapBroker) runOutboxWorkerWithLock(workerIdx int) {
 	pollPool, shards := e.outboxWorkerConfig(workerIdx)
 
 	allocHint := e.conf.Outbox.BatchSize
@@ -1867,12 +1999,15 @@ func (e *PostgresMapBroker) runOutboxWorkerWithLock(workerIdx int, initialCursor
 	}
 
 	lw := &pgoutbox.LockWorker{
-		LockPool:      e.pool,
-		PollPool:      pollPool,
-		ShardIDs:      shards,
-		LockID:        e.conf.Outbox.AdvisoryLockBaseID + int64(workerIdx),
-		PollInterval:  e.conf.Outbox.PollInterval,
-		RetryInterval: e.conf.Outbox.AdvisoryLockRetryInterval,
+		LockPool:     e.pool,
+		PollPool:     pollPool,
+		ShardIDs:     shards,
+		LockID:       e.conf.Outbox.AdvisoryLockBaseID + int64(workerIdx),
+		PollInterval: e.conf.Outbox.PollInterval,
+		NotifyCh:     e.notifier.C(workerIdx),
+		// A replica may not have replayed the notified rows yet.
+		EmptyReadRetryDelay: pgoutbox.EmptyReadRetryDelayFor(pollPool, e.pool),
+		RetryInterval:       e.conf.Outbox.AdvisoryLockRetryInterval,
 		// InitCursor is called on every lock acquisition (see lock_worker.go)
 		// so we re-query MAX(id) each time. Returning a fixed startup value
 		// is not a correctness bug (subscribers dedup by offset) but would
@@ -1881,7 +2016,7 @@ func (e *PostgresMapBroker) runOutboxWorkerWithLock(workerIdx int, initialCursor
 		// acquisition and this snapshot is recovered subscriber-side via
 		// insufficient_state.
 		InitCursor: func(ctx context.Context, p *pgxpool.Pool) (int64, error) {
-			cursor, err := e.initOutboxCursor(ctx, p)
+			cursor, err := e.initOutboxCursor(ctx, p, workerIdx)
 			if err == nil {
 				e.workersInitialized[workerIdx].Store(true)
 			}
@@ -1914,13 +2049,16 @@ type outboxMeta struct {
 // allocated fresh each batch because handlers may retain *Publication pointers
 // asynchronously (e.g. cachedEventHandler.BufferPublication, channelMedium queue).
 type outboxBatchBuf struct {
-	metas []outboxMeta
+	metas   []outboxMeta
+	forward []pgforward.Publication // Only with a fan-out broker, which doesn't retain it.
 }
 
 // reset clears metas while retaining capacity.
 func (b *outboxBatchBuf) reset() {
 	clear(b.metas[:cap(b.metas)])
 	b.metas = b.metas[:0]
+	clear(b.forward[:cap(b.forward)])
+	b.forward = b.forward[:0]
 }
 
 // processOutboxBatch fetches and processes a batch of stream entries for the
@@ -1932,7 +2070,7 @@ func (e *PostgresMapBroker) processOutboxBatch(ctx context.Context, pool *pgxpoo
 
 	rows, err := pool.Query(ctx, fmt.Sprintf(`
 		SELECT id, shard_id, channel, channel_offset, epoch, key, data, tags, removed,
-			   client_id, user_id, conn_info, chan_info, prev_data, created_at
+			   client_id, user_id, conn_info, chan_info, prev_data, created_at, prev_tags
 		FROM %s
 		WHERE id > $1 AND shard_id = ANY($2)
 		ORDER BY id
@@ -1955,7 +2093,7 @@ func (e *PostgresMapBroker) processOutboxBatch(ctx context.Context, pool *pgxpoo
 	// Column order: id(0), shard_id(1), channel(2), channel_offset(3), epoch(4),
 	//              key(5), data(6), tags(7), removed(8),
 	//              client_id(9), user_id(10), conn_info(11), chan_info(12),
-	//              prev_data(13), created_at(14).
+	//              prev_data(13), created_at(14), prev_tags(15).
 	var fmts pgColFormats
 	for rows.Next() {
 		if fmts == nil {
@@ -1983,6 +2121,7 @@ func (e *PostgresMapBroker) processOutboxBatch(ctx context.Context, pool *pgxpoo
 		p.Key = pgRawString(&arena, raw[5])
 		p.Data = e.rawDataBytes(&arena, raw[6], fmts[6])
 		p.Tags = pgRawJSONBMap(raw[7])
+		p.PrevTags = pgRawPrevTags(raw[15])
 		p.Removed = pgRawBool(raw[8], fmts[8])
 		p.Time = pgRawTimestampMillis(raw[14], fmts[14])
 		if raw[9] != nil {
@@ -2035,6 +2174,7 @@ func (e *PostgresMapBroker) processOutboxBatch(ctx context.Context, pool *pgxpoo
 				Key:        pub.Key,
 				Removed:    pub.Removed,
 				Tags:       pub.Tags,
+				PrevTags:   pub.PrevTags,
 				Offset:     pub.Offset,
 				Epoch:      m.epoch,
 				UseDelta:   useDelta,
@@ -2042,12 +2182,16 @@ func (e *PostgresMapBroker) processOutboxBatch(ctx context.Context, pool *pgxpoo
 			if useDelta {
 				pubOpts.PrevData = m.previousData
 			}
-			if _, err := e.conf.Broker.Publish(m.channel, pub.Data, pubOpts); err != nil {
-				e.logErrorMsg("outbox worker: broker publish", err)
-			}
+			buf.forward = append(buf.forward, pgforward.Publication{Channel: m.channel, Data: pub.Data, Options: pubOpts})
 		} else if e.eventHandler != nil {
 			_ = e.eventHandler.HandlePublication(m.channel, pub, streamPos, useDelta, prevPub)
 		}
+	}
+
+	if len(buf.forward) > 0 {
+		pgforward.Forward(e.conf.Broker, buf.forward, func(err error) {
+			e.logErrorMsg("outbox worker: broker publish", err)
+		})
 	}
 
 	return len(buf.metas), maxID, nil
@@ -2250,17 +2394,26 @@ func (e *PostgresMapBroker) runCleanupWorker() {
 // chunked DELETE is needed there.
 func (e *PostgresMapBroker) cleanupEntries(ctx context.Context) {
 	e.cleanupExpiredBatched(ctx, fmt.Sprintf(
-		`DELETE FROM %[1]s WHERE channel IN (
+		// expires_at again: the row may be refreshed while the DELETE waits for
+		// it. ARRAY, as with IN that condition makes each batch scan all the
+		// expired rows.
+		`DELETE FROM %[1]s WHERE channel = ANY(ARRAY(
 			SELECT channel FROM %[1]s
 			WHERE expires_at IS NOT NULL AND expires_at < NOW()
 			LIMIT $1
-		)`, e.names.meta))
+		)) AND expires_at < NOW()`, e.names.meta))
 	e.cleanupExpiredBatched(ctx, fmt.Sprintf(
 		`DELETE FROM %[1]s WHERE (channel, idempotency_key) IN (
 			SELECT channel, idempotency_key FROM %[1]s
 			WHERE expires_at < NOW()
 			LIMIT $1
 		)`, e.names.idempotency))
+	e.cleanupExpiredBatched(ctx, fmt.Sprintf(
+		`DELETE FROM %[1]s WHERE (channel, key) IN (
+			SELECT channel, key FROM %[1]s
+			WHERE expires_at < NOW()
+			LIMIT $1
+		) AND expires_at < NOW()`, e.names.removed))
 }
 
 // cleanupExpiredBatched runs a chunked DELETE loop, pausing between batches
@@ -2333,9 +2486,9 @@ func (e *PostgresMapBroker) ensurePartitionedStream(ctx context.Context) error {
 			Err: fmt.Errorf(
 				"%s exists but is not partitioned. pgmapbroker schema has changed "+
 					"and this build does not include migration logic. Drop the "+
-					"existing tables manually with: DROP TABLE IF EXISTS %s, %s, %s, %s, %s CASCADE",
+					"existing tables manually with: DROP TABLE IF EXISTS %s, %s, %s, %s, %s, %s CASCADE",
 				e.names.stream,
-				e.names.stream, e.names.state, e.names.meta, e.names.idempotency, e.names.shardLock,
+				e.names.stream, e.names.state, e.names.meta, e.names.idempotency, e.names.removed, e.names.shardLock,
 			),
 		}
 	}

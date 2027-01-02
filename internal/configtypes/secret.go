@@ -102,8 +102,9 @@ func (s *Secret) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-// StringToSecretHookFunc for mapstructure to decode Secret from strings.
-func StringToSecretHookFunc() mapstructure.DecodeHookFunc {
+// StringToSecretHookFunc for mapstructure to decode Secret from strings. It handles references to environment variables
+// with expand itself: StringEnvVarsHookFunc looks at string options only, and a Secret is a struct.
+func StringToSecretHookFunc(expand ExpandFunc) mapstructure.DecodeHookFunc {
 	return func(
 		f reflect.Type,
 		t reflect.Type,
@@ -116,6 +117,10 @@ func StringToSecretHookFunc() mapstructure.DecodeHookFunc {
 			return data, nil
 		}
 
-		return NewSecret(reflect.ValueOf(data).String()), nil
+		value, err := expand(reflect.ValueOf(data).String(), false)
+		if err != nil {
+			return nil, err
+		}
+		return NewSecret(value), nil
 	}
 }

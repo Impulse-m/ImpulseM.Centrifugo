@@ -51,13 +51,13 @@ type Log struct {
 
 // Token common configuration.
 type Token struct {
-	HMACSecretKey                       string `mapstructure:"hmac_secret_key" json:"hmac_secret_key" envconfig:"hmac_secret_key" yaml:"hmac_secret_key" toml:"hmac_secret_key" doc:"HMAC secret key used to verify HS256/HS384/HS512 signed tokens."`
-	HMACPreviousSecretKey               string `mapstructure:"hmac_previous_secret_key" json:"hmac_previous_secret_key" envconfig:"hmac_previous_secret_key" yaml:"hmac_previous_secret_key" toml:"hmac_previous_secret_key" doc:"Previous HMAC secret key, accepted during key rotation alongside the current hmac_secret_key."`
+	HMACSecretKey                       string `mapstructure:"hmac_secret_key" json:"hmac_secret_key" envconfig:"hmac_secret_key" yaml:"hmac_secret_key" toml:"hmac_secret_key" expose:"secret" doc:"HMAC secret key used to verify HS256/HS384/HS512 signed tokens."`
+	HMACPreviousSecretKey               string `mapstructure:"hmac_previous_secret_key" json:"hmac_previous_secret_key" envconfig:"hmac_previous_secret_key" yaml:"hmac_previous_secret_key" toml:"hmac_previous_secret_key" expose:"secret" doc:"Previous HMAC secret key, accepted during key rotation alongside the current hmac_secret_key."`
 	HMACPreviousSecretKeyValidUntil     int64  `mapstructure:"hmac_previous_secret_key_valid_until" json:"hmac_previous_secret_key_valid_until" envconfig:"hmac_previous_secret_key_valid_until" yaml:"hmac_previous_secret_key_valid_until" toml:"hmac_previous_secret_key_valid_until" doc:"Unix timestamp until which the previous HMAC secret key remains valid. Tokens signed with the previous key are rejected after this time."`
 	RSAPublicKey                        string `mapstructure:"rsa_public_key" json:"rsa_public_key" envconfig:"rsa_public_key" yaml:"rsa_public_key" toml:"rsa_public_key" expose:"full" doc:"RSA public key (PEM) used to verify RS256/RS384/RS512 signed tokens."`
 	ECDSAPublicKey                      string `mapstructure:"ecdsa_public_key" json:"ecdsa_public_key" envconfig:"ecdsa_public_key" yaml:"ecdsa_public_key" toml:"ecdsa_public_key" expose:"full" doc:"ECDSA public key (PEM) used to verify ES256/ES384/ES512 signed tokens."`
 	Ed25519PublicKey                    string `mapstructure:"ed25519_public_key" json:"ed25519_public_key" envconfig:"ed25519_public_key" yaml:"ed25519_public_key" toml:"ed25519_public_key" expose:"full" doc:"Ed25519 public key (PEM) used to verify EdDSA signed tokens."`
-	JWKSPublicEndpoint                  string `mapstructure:"jwks_public_endpoint" json:"jwks_public_endpoint" envconfig:"jwks_public_endpoint" yaml:"jwks_public_endpoint" toml:"jwks_public_endpoint" expose:"full" doc:"URL of the JWKS endpoint used to fetch public keys for token verification."`
+	JWKSPublicEndpoint                  string `mapstructure:"jwks_public_endpoint" json:"jwks_public_endpoint" envconfig:"jwks_public_endpoint" yaml:"jwks_public_endpoint" toml:"jwks_public_endpoint" expose:"url" doc:"URL of the JWKS endpoint used to fetch public keys for token verification."`
 	Audience                            string `mapstructure:"audience" json:"audience" envconfig:"audience" yaml:"audience" toml:"audience" expose:"full" doc:"Expected JWT audience claim (<<aud>>) value. When set, tokens without a matching audience are rejected."`
 	AudienceRegex                       string `mapstructure:"audience_regex" json:"audience_regex" envconfig:"audience_regex" yaml:"audience_regex" toml:"audience_regex" expose:"full" doc:"Regular expression that the JWT audience claim (<<aud>>) must match. Alternative to audience for more flexible matching."`
 	Issuer                              string `mapstructure:"issuer" json:"issuer" envconfig:"issuer" yaml:"issuer" toml:"issuer" expose:"full" doc:"Expected JWT issuer claim (<<iss>>) value. When set, tokens without a matching issuer are rejected."`
@@ -84,8 +84,8 @@ type SubscriptionToken struct {
 
 // SharedPoll contains configuration for shared poll subscriptions.
 type SharedPoll struct {
-	HMACSecretKey                   string `mapstructure:"hmac_secret_key" json:"hmac_secret_key" envconfig:"hmac_secret_key" yaml:"hmac_secret_key" toml:"hmac_secret_key" doc:"HMAC secret key used to verify shared poll subscription tokens."`
-	HMACPreviousSecretKey           string `mapstructure:"hmac_previous_secret_key" json:"hmac_previous_secret_key" envconfig:"hmac_previous_secret_key" yaml:"hmac_previous_secret_key" toml:"hmac_previous_secret_key" doc:"Previous HMAC secret key for shared poll tokens, accepted during key rotation alongside the current hmac_secret_key."`
+	HMACSecretKey                   string `mapstructure:"hmac_secret_key" json:"hmac_secret_key" envconfig:"hmac_secret_key" yaml:"hmac_secret_key" toml:"hmac_secret_key" expose:"secret" doc:"HMAC secret key used to verify shared poll subscription tokens."`
+	HMACPreviousSecretKey           string `mapstructure:"hmac_previous_secret_key" json:"hmac_previous_secret_key" envconfig:"hmac_previous_secret_key" yaml:"hmac_previous_secret_key" toml:"hmac_previous_secret_key" expose:"secret" doc:"Previous HMAC secret key for shared poll tokens, accepted during key rotation alongside the current hmac_secret_key."`
 	HMACPreviousSecretKeyValidUntil int64  `mapstructure:"hmac_previous_secret_key_valid_until" json:"hmac_previous_secret_key_valid_until" envconfig:"hmac_previous_secret_key_valid_until" yaml:"hmac_previous_secret_key_valid_until" toml:"hmac_previous_secret_key_valid_until" doc:"Unix timestamp until which the previous shared poll HMAC secret key remains valid."`
 	ConcurrencyLimit                int    `mapstructure:"concurrency_limit" json:"concurrency_limit" envconfig:"concurrency_limit" yaml:"concurrency_limit" toml:"concurrency_limit" doc:"Maximum number of concurrent shared poll subscription requests processed simultaneously. Zero means no limit."`
 }
@@ -113,6 +113,10 @@ type WebSocket struct {
 	// larger amount of memory (a "decompression bomb"). When zero, the limit is derived from
 	// message_size_limit multiplied by the default multiplier (10).
 	DecompressedMessageSizeLimit int `mapstructure:"decompressed_message_size_limit" json:"decompressed_message_size_limit" envconfig:"decompressed_message_size_limit" yaml:"decompressed_message_size_limit" toml:"decompressed_message_size_limit" doc:"Maximum allowed WebSocket message size in bytes after permessage-deflate decompression. Only used when compression is enabled. Zero derives the limit from message_size_limit times the default multiplier (10)."`
+	// HTTP2ExtendedConnect accepts WebSocket connections over HTTP/2 (RFC 8441).
+	// Go's HTTP/2 server announces Extended CONNECT only with the process-wide
+	// GODEBUG=http2xconnect=1, read once at start: the option requires it.
+	HTTP2ExtendedConnect bool `mapstructure:"http2_extended_connect" json:"http2_extended_connect" envconfig:"http2_extended_connect" yaml:"http2_extended_connect" toml:"http2_extended_connect" doc:"Accept WebSocket connections over HTTP/2 (RFC 8441 Extended CONNECT). Needs the <<GODEBUG=http2xconnect=1>> environment variable."`
 }
 
 // SSE client real-time transport configuration.
@@ -131,7 +135,7 @@ type HTTPStream struct {
 
 // WebTransport client real-time transport configuration.
 type WebTransport struct {
-	Enabled          bool   `mapstructure:"enabled" json:"enabled" envconfig:"enabled" yaml:"enabled" toml:"enabled" doc:"Enables the WebTransport unidirectional transport."`
+	Enabled          bool   `mapstructure:"enabled" json:"enabled" envconfig:"enabled" yaml:"enabled" toml:"enabled" doc:"Enables the WebTransport bidirectional transport."`
 	HandlerPrefix    string `mapstructure:"handler_prefix" json:"handler_prefix" envconfig:"handler_prefix" default:"/connection/webtransport" yaml:"handler_prefix" toml:"handler_prefix" expose:"full" doc:"URL prefix for the WebTransport handler. Default <</connection/webtransport>>."`
 	MessageSizeLimit int    `mapstructure:"message_size_limit" json:"message_size_limit" envconfig:"message_size_limit" default:"65536" yaml:"message_size_limit" toml:"message_size_limit" doc:"Maximum allowed WebTransport message size in bytes. Default <<65536>>."`
 }
@@ -169,6 +173,9 @@ type UniWebSocket struct {
 	// overhead when sending many small messages. The client side must be ready to handle such
 	// joined messages coming in one WebSocket frame.
 	JoinPushMessages bool `mapstructure:"join_push_messages" json:"join_push_messages" envconfig:"join_push_messages" yaml:"join_push_messages" toml:"join_push_messages" doc:"Joins multiple push messages into a single WebSocket frame using protocol delimiters, reducing system call overhead when sending many small messages. The client must support joined frames."`
+	// HTTP2ExtendedConnect accepts unidirectional WebSocket connections over
+	// HTTP/2 (RFC 8441), see WebSocket.HTTP2ExtendedConnect.
+	HTTP2ExtendedConnect bool `mapstructure:"http2_extended_connect" json:"http2_extended_connect" envconfig:"http2_extended_connect" yaml:"http2_extended_connect" toml:"http2_extended_connect" doc:"Accept unidirectional WebSocket connections over HTTP/2 (RFC 8441 Extended CONNECT). Needs the <<GODEBUG=http2xconnect=1>> environment variable."`
 }
 
 // UniHTTPStream client real-time transport configuration.
@@ -301,7 +308,7 @@ type RawModeConfig struct {
 	// In this case Centrifugo will replace all ":" symbols in channel name with "." before sending to Nats.
 	// Broker keeps reverse mapping to the original channel to broadcast to proper channels when processing
 	// messages received from Nats.
-	ChannelReplacements MapStringString `mapstructure:"channel_replacements" default:"{}" json:"channel_replacements" envconfig:"channel_replacements" yaml:"channel_replacements" toml:"channel_replacements" doc:"Map of symbol replacements applied to channel names before passing them to NATS (e.g. replacing <<:>> with <<.>>). Default <<{}>>."`
+	ChannelReplacements MapStringString `mapstructure:"channel_replacements" default:"{}" json:"channel_replacements" envconfig:"channel_replacements" yaml:"channel_replacements" toml:"channel_replacements" expose:"full" doc:"Map of symbol replacements applied to channel names before passing them to NATS (e.g. replacing <<:>> with <<.>>). Default <<{}>>."`
 
 	// Prefix is a string that will be added to all channels when publishing messages to Nats, subscribing
 	// to channels in Nats. It's also stripped from channel name when processing messages received from Nats.
@@ -327,12 +334,13 @@ type OpenTelemetry struct {
 }
 
 type HttpAPI struct {
-	Disabled      bool   `mapstructure:"disabled" json:"disabled" envconfig:"disabled" yaml:"disabled" toml:"disabled" doc:"Disables the HTTP API endpoint."`
-	HandlerPrefix string `mapstructure:"handler_prefix" json:"handler_prefix" envconfig:"handler_prefix" default:"/api" yaml:"handler_prefix" toml:"handler_prefix" expose:"full" doc:"URL prefix for the HTTP API handler. Default <</api>>."`
-	Key           string `mapstructure:"key" json:"key" envconfig:"key" yaml:"key" toml:"key" doc:"API key for HTTP API authentication. When set, requests must include this key."`
-	ErrorMode     string `mapstructure:"error_mode" json:"error_mode" envconfig:"error_mode" yaml:"error_mode" toml:"error_mode" expose:"full" doc:"Set to <<transport>> to return HTTP API errors as HTTP status codes, with the error in the response body. By default errors are returned inside a successful response. A request can also ask for it with the <<X-Centrifugo-Error-Mode: transport>> header."`
-	External      bool   `mapstructure:"external" json:"external" envconfig:"external" yaml:"external" toml:"external" doc:"Runs the HTTP API on the external port instead of the internal port."`
-	Insecure      bool   `mapstructure:"insecure" json:"insecure" envconfig:"insecure" yaml:"insecure" toml:"insecure" doc:"Disables API key authentication for the HTTP API. Use only in trusted network environments."`
+	Disabled           bool   `mapstructure:"disabled" json:"disabled" envconfig:"disabled" yaml:"disabled" toml:"disabled" doc:"Disables the HTTP API endpoint."`
+	HandlerPrefix      string `mapstructure:"handler_prefix" json:"handler_prefix" envconfig:"handler_prefix" default:"/api" yaml:"handler_prefix" toml:"handler_prefix" expose:"full" doc:"URL prefix for the HTTP API handler. Default <</api>>."`
+	Key                string `mapstructure:"key" json:"key" envconfig:"key" yaml:"key" toml:"key" expose:"secret" doc:"API key for HTTP API authentication. When set, requests must include this key."`
+	ErrorMode          string `mapstructure:"error_mode" json:"error_mode" envconfig:"error_mode" yaml:"error_mode" toml:"error_mode" expose:"full" doc:"Set to <<transport>> to return HTTP API errors as HTTP status codes, with the error in the response body. By default errors are returned inside a successful response. A request can also ask for it with the <<X-Centrifugo-Error-Mode: transport>> header."`
+	External           bool   `mapstructure:"external" json:"external" envconfig:"external" yaml:"external" toml:"external" doc:"Runs the HTTP API on the external port instead of the internal port."`
+	Insecure           bool   `mapstructure:"insecure" json:"insecure" envconfig:"insecure" yaml:"insecure" toml:"insecure" doc:"Disables API key authentication for the HTTP API. Use only in trusted network environments."`
+	MaxRequestBodySize int    `mapstructure:"max_request_body_size" json:"max_request_body_size" envconfig:"max_request_body_size" default:"33554432" yaml:"max_request_body_size" toml:"max_request_body_size" doc:"Maximum allowed request body size in bytes for HTTP API requests. Values <= 0 use the default. Default <<33554432>> (32 MiB)."`
 }
 
 type GrpcAPI struct {
@@ -340,7 +348,7 @@ type GrpcAPI struct {
 	ErrorMode             string    `mapstructure:"error_mode" json:"error_mode" envconfig:"error_mode" yaml:"error_mode" toml:"error_mode" expose:"full" doc:"Set to <<transport>> to return gRPC API errors as gRPC status codes, with the Centrifugo error in the status details. By default errors are returned inside a successful response. A request can also ask for it with the <<x-centrifugo-error-mode: transport>> metadata."`
 	Address               string    `mapstructure:"address" json:"address" envconfig:"address" yaml:"address" toml:"address" expose:"full" doc:"Address (host) to bind the gRPC API server to."`
 	Port                  int       `mapstructure:"port" json:"port" envconfig:"port" default:"10000" yaml:"port" toml:"port" doc:"Port to bind the gRPC API server to. Default <<10000>>."`
-	Key                   string    `mapstructure:"key" json:"key" envconfig:"key" yaml:"key" toml:"key" doc:"API key required in gRPC metadata for authentication. If not set, the gRPC API server runs without key authentication – protect the port with mutual TLS or network rules."`
+	Key                   string    `mapstructure:"key" json:"key" envconfig:"key" yaml:"key" toml:"key" expose:"secret" doc:"API key required in gRPC metadata for authentication. If not set, the gRPC API server runs without key authentication – protect the port with mutual TLS or network rules."`
 	TLS                   TLSConfig `mapstructure:"tls" json:"tls" envconfig:"tls" yaml:"tls" toml:"tls" doc:"TLS configuration for the gRPC API server."`
 	Reflection            bool      `mapstructure:"reflection" json:"reflection" envconfig:"reflection" yaml:"reflection" toml:"reflection" doc:"Enables gRPC server reflection, allowing tools like grpcurl to discover available methods."`
 	MaxReceiveMessageSize int       `mapstructure:"max_receive_message_size" json:"max_receive_message_size" envconfig:"max_receive_message_size" yaml:"max_receive_message_size" toml:"max_receive_message_size" doc:"Maximum size of a message received by the gRPC API server, in bytes. Zero uses the gRPC default."`
@@ -372,6 +380,9 @@ type Prometheus struct {
 	InstrumentHTTPHandlers bool `mapstructure:"instrument_http_handlers" json:"instrument_http_handlers" envconfig:"instrument_http_handlers" yaml:"instrument_http_handlers" toml:"instrument_http_handlers" doc:"Enables extra Prometheus instrumentation of HTTP handlers to track response status codes. Adds some overhead."`
 	// RecoveredPublicationsHistogram enables a histogram to track the distribution of recovered publications number.
 	RecoveredPublicationsHistogram bool `mapstructure:"recovered_publications_histogram" json:"recovered_publications_histogram" envconfig:"recovered_publications_histogram" yaml:"recovered_publications_histogram" toml:"recovered_publications_histogram" doc:"Enables a Prometheus histogram tracking the number of publications recovered per client recovery request."`
+	// PublicationWriteLagHistogram enables a histogram of the time from publication
+	// to the end of writing the publication to a client connection.
+	PublicationWriteLagHistogram bool `mapstructure:"publication_write_lag_histogram" json:"publication_write_lag_histogram" envconfig:"publication_write_lag_histogram" yaml:"publication_write_lag_histogram" toml:"publication_write_lag_histogram" doc:"Enables a Prometheus histogram of the time from publishing a publication to the end of writing it to each subscribed client connection. Observed per publication per connection, so adds some overhead."`
 	// NativeHistograms switches Centrifugo's Histogram instruments and the
 	// underlying centrifuge library's distribution metrics to Prometheus
 	// native (sparse, exponential) histogram schema with no explicit buckets
@@ -475,6 +486,8 @@ type Client struct {
 	UserConnectionLimit int `mapstructure:"user_connection_limit" json:"user_connection_limit" envconfig:"user_connection_limit" yaml:"user_connection_limit" toml:"user_connection_limit" doc:"Maximum number of simultaneous connections allowed per user ID on this node. Zero means no limit."`
 	// ConnectionRateLimit is a maximum number of connections per second Centrifugo node can accept.
 	ConnectionRateLimit int `mapstructure:"connection_rate_limit" json:"connection_rate_limit" envconfig:"connection_rate_limit" yaml:"connection_rate_limit" toml:"connection_rate_limit" doc:"Maximum number of new client connections per second this node will accept. Zero means no rate limit."`
+	// RateLimit configures client command rate limits.
+	RateLimit RateLimit `mapstructure:"rate_limit" json:"rate_limit" envconfig:"rate_limit" yaml:"rate_limit" toml:"rate_limit" doc:"Rate limits for client commands."`
 	// ConnectIncludeServerTime allows to include server time in connect reply of client protocol.
 	ConnectIncludeServerTime bool `mapstructure:"connect_include_server_time" json:"connect_include_server_time" envconfig:"connect_include_server_time" yaml:"connect_include_server_time" toml:"connect_include_server_time" doc:"Includes the current server Unix time in the connect reply sent to clients."`
 	// ReplyIncludeServerTime allows to include server time in replies to client commands.
@@ -495,8 +508,6 @@ type Client struct {
 	// ConnectCodeToUnidirectionalDisconnect is a configuration for a feature to transform connect error codes to the disconnect code
 	// for unidirectional transports.
 	ConnectCodeToUnidirectionalDisconnect ConnectCodeToUnidirectionalDisconnect `mapstructure:"connect_code_to_unidirectional_disconnect" json:"connect_code_to_unidirectional_disconnect" envconfig:"connect_code_to_unidirectional_disconnect" yaml:"connect_code_to_unidirectional_disconnect" toml:"connect_code_to_unidirectional_disconnect" doc:"Configuration for mapping connect error codes to disconnect codes for unidirectional transports."`
-	// RateLimit is a configuration of operation rate limits (PRO feature docs describe the semantics).
-	RateLimit RateLimit `mapstructure:"rate_limit" json:"rate_limit" envconfig:"rate_limit" yaml:"rate_limit" toml:"rate_limit" doc:"A configuration of operation rate limits (PRO feature docs describe the semantics)."`
 	// Rebind is a configuration for moving a live connection to another identity on refresh.
 	Rebind Rebind `mapstructure:"rebind" json:"rebind" envconfig:"rebind" toml:"rebind" yaml:"rebind" doc:"Configuration for rebinding a live connection to another identity on refresh."`
 }
@@ -559,6 +570,8 @@ type Channel struct {
 	// HistoryMetaTTL is a time how long to keep history meta information. This is a global option for all channels,
 	// but it can be overridden in channel namespace.
 	HistoryMetaTTL Duration `mapstructure:"history_meta_ttl" json:"history_meta_ttl" envconfig:"history_meta_ttl" default:"720h" yaml:"history_meta_ttl" toml:"history_meta_ttl" doc:"Global default for how long history stream meta information (offset and epoch) is retained. Default <<720h>> (30 days). Can be overridden per namespace."`
+	// HistoryMetaTTLInitial is how long the meta of a channel lives until its first publication. Zero (default) or -1: off.
+	HistoryMetaTTLInitial Duration `mapstructure:"history_meta_ttl_initial" json:"history_meta_ttl_initial" envconfig:"history_meta_ttl_initial" yaml:"history_meta_ttl_initial" toml:"history_meta_ttl_initial" doc:"TTL of the stream or map meta of a channel until its first publication. Subscribing to a channel creates its meta: with this option set, a channel nobody published to keeps it only this long after its last subscriber left, so subscriptions to random channels leave no long-lived state. Live subscribers keep the meta. The first publication switches it to <<history_meta_ttl>> (or the map's meta TTL); a meta created again after it expired starts with this TTL too. A client away longer than this from a channel nobody published to can't recover what is published to it meanwhile: the channel starts a new epoch. Recommended where clients can choose channel names (for example public or anonymous namespaces), e.g. <<5m>>. At least 3 × <<client.channel_position_check_delay>>: a shorter value is raised to it, with a warning. Zero (default) or <<-1>>: off, such metas are retained as long as any other. A namespace or map can set its own value, or <<-1>> to disable it for its channels."`
 
 	// PublicationDataFormat is a global publication data format for all channels. Can be overridden in channel namespace.
 	// Empty string means default behavior (reject empty data). Possible values: "", "json", "json_object", "binary".
@@ -636,9 +649,9 @@ type Admin struct {
 	Enabled       bool   `mapstructure:"enabled" json:"enabled" envconfig:"enabled" yaml:"enabled" toml:"enabled" doc:"Enables the admin web UI and admin API endpoints."`
 	HandlerPrefix string `mapstructure:"handler_prefix" json:"handler_prefix" envconfig:"handler_prefix" default:"" yaml:"handler_prefix" toml:"handler_prefix" expose:"full" doc:"URL prefix for the admin web UI. Empty string serves the UI at the root path."`
 	// Password is an admin password.
-	Password string `mapstructure:"password" json:"password" envconfig:"password" yaml:"password" toml:"password" doc:"Password for accessing the admin web UI."`
+	Password string `mapstructure:"password" json:"password" envconfig:"password" yaml:"password" toml:"password" expose:"secret" doc:"Password for accessing the admin web UI."`
 	// Secret is a secret to generate auth token for admin requests.
-	Secret string `mapstructure:"secret" json:"secret" envconfig:"secret" yaml:"secret" toml:"secret" doc:"Secret used to sign admin auth tokens. Must be set alongside password."`
+	Secret string `mapstructure:"secret" json:"secret" envconfig:"secret" yaml:"secret" toml:"secret" expose:"secret" doc:"Secret used to sign admin auth tokens. Must be set alongside password."`
 	// Insecure turns on insecure mode for admin endpoints - no auth
 	// required to connect to web interface and for requests to admin API.
 	// Admin resources must be protected by firewall rules in production when
@@ -650,7 +663,7 @@ type Admin struct {
 	// WebProxyAddress is an address for proxying to the running admin web application app.
 	// So it's possible to run web app in dev mode and point Centrifugo to its address for
 	// development purposes.
-	WebProxyAddress string `mapstructure:"web_proxy_address" json:"web_proxy_address" envconfig:"web_proxy_address" yaml:"web_proxy_address" toml:"web_proxy_address" expose:"full" doc:"Address of a running admin web app to proxy requests to. Used for local development of the admin UI."`
+	WebProxyAddress string `mapstructure:"web_proxy_address" json:"web_proxy_address" envconfig:"web_proxy_address" yaml:"web_proxy_address" toml:"web_proxy_address" expose:"url" doc:"Address of a running admin web app to proxy requests to. Used for local development of the admin UI."`
 	// External is a flag to run admin interface on external port.
 	External bool `mapstructure:"external" json:"external" envconfig:"external" yaml:"external" toml:"external" doc:"Serves the admin UI on the external HTTP port instead of the internal port."`
 }
@@ -700,7 +713,7 @@ type ProxyCommonHTTP struct {
 	// StaticHeaders is a static set of key/value pairs to attach to HTTP proxy request as
 	// headers. Headers received from HTTP client request or metadata from GRPC client request
 	// both have priority over values set in StaticHttpHeaders map.
-	StaticHeaders MapStringString `mapstructure:"static_headers" default:"{}" json:"static_headers" envconfig:"static_headers" yaml:"static_headers" toml:"static_headers" doc:"Static key-value headers added to every HTTP proxy request. Client request headers take priority over these values."`
+	StaticHeaders MapStringString `mapstructure:"static_headers" default:"{}" json:"static_headers" envconfig:"static_headers" yaml:"static_headers" toml:"static_headers" expose:"secret" doc:"Static key-value headers added to every HTTP proxy request. Client request headers take priority over these values."`
 	// StatusToCodeTransforms allow to map HTTP status codes from proxy to Disconnect or Error messages.
 	StatusToCodeTransforms HttpStatusToCodeTransforms `mapstructure:"status_to_code_transforms" default:"[]" json:"status_to_code_transforms" envconfig:"status_to_code_transforms" yaml:"status_to_code_transforms" toml:"status_to_code_transforms" doc:"Rules for mapping HTTP status codes from the proxy backend to Centrifugo protocol errors or disconnects."`
 }
@@ -711,13 +724,13 @@ type ProxyCommonGRPC struct {
 	// CredentialsKey is a custom key to add into per-RPC credentials.
 	CredentialsKey string `mapstructure:"credentials_key" json:"credentials_key" envconfig:"credentials_key" yaml:"credentials_key" toml:"credentials_key" expose:"full" doc:"Custom metadata key added to per-RPC credentials for gRPC proxy calls."`
 	// CredentialsValue is a custom value for GrpcCredentialsKey.
-	CredentialsValue string `mapstructure:"credentials_value" json:"credentials_value" envconfig:"credentials_value" yaml:"credentials_value" toml:"credentials_value" doc:"Value for the custom per-RPC credentials key."`
+	CredentialsValue string `mapstructure:"credentials_value" json:"credentials_value" envconfig:"credentials_value" yaml:"credentials_value" toml:"credentials_value" expose:"secret" doc:"Value for the custom per-RPC credentials key."`
 	// Compression enables compression for outgoing calls (gzip).
 	Compression bool `mapstructure:"compression" json:"compression" envconfig:"compression" yaml:"compression" toml:"compression" doc:"Enables gzip compression for outgoing gRPC proxy calls."`
 	// StaticMetadata is a static set of key/value pairs to attach to GRPC proxy request as
 	// metadata. Headers received from HTTP client request or metadata from GRPC client request
 	// both have priority over values set in StaticMetadata map (but only if explicitly allowed).
-	StaticMetadata MapStringString `mapstructure:"static_metadata" default:"{}" json:"static_metadata" envconfig:"static_metadata" yaml:"static_metadata" toml:"static_metadata" doc:"Static key-value metadata added to every gRPC proxy request. Client request metadata takes priority over these values."`
+	StaticMetadata MapStringString `mapstructure:"static_metadata" default:"{}" json:"static_metadata" envconfig:"static_metadata" yaml:"static_metadata" toml:"static_metadata" expose:"secret" doc:"Static key-value metadata added to every gRPC proxy request. Client request metadata takes priority over these values."`
 }
 
 type ProxyCommon struct {
@@ -812,7 +825,9 @@ func decodeToNamedSlice(value string, target interface{}) error {
 		// If the value is empty, leave the slice as it is.
 		return nil
 	}
-	if strings.HasPrefix(value, "[") && strings.HasSuffix(value, "]") {
+	// Names can't start with a bracket: a JSON array which is not closed is an
+	// error, not names made of its parts.
+	if strings.HasPrefix(value, "[") {
 		// Unmarshal JSON array into a temporary slice
 		if err := json.Unmarshal([]byte(value), target); err != nil {
 			return fmt.Errorf("failed to unmarshal JSON array: %w", err)
@@ -899,7 +914,7 @@ type KafkaConsumerConfig struct {
 	// SASLMechanism when not empty enables SASL auth.
 	SASLMechanism string `mapstructure:"sasl_mechanism" json:"sasl_mechanism" envconfig:"sasl_mechanism" yaml:"sasl_mechanism" toml:"sasl_mechanism" expose:"full" doc:"SASL authentication mechanism. Supported values: <<plain>>, <<scram-sha-256>>, <<scram-sha-512>>, <<aws-msk-iam>>. Empty disables SASL."`
 	SASLUser      string `mapstructure:"sasl_user" json:"sasl_user" envconfig:"sasl_user" yaml:"sasl_user" toml:"sasl_user" expose:"full" doc:"SASL username for authentication."`
-	SASLPassword  string `mapstructure:"sasl_password" json:"sasl_password" envconfig:"sasl_password" yaml:"sasl_password" toml:"sasl_password" doc:"SASL password for authentication."`
+	SASLPassword  string `mapstructure:"sasl_password" json:"sasl_password" envconfig:"sasl_password" yaml:"sasl_password" toml:"sasl_password" expose:"secret" doc:"SASL password for authentication."`
 	// AssumeRoleARN, when set with sasl_mechanism aws-msk-iam, uses AWS STS AssumeRole to obtain
 	// temporary credentials for MSK IAM authentication (e.g. cross-account MSK). Base credentials
 	// and region come from the default AWS SDK chain (AWS_REGION, instance metadata, etc.).
@@ -912,6 +927,9 @@ type KafkaConsumerConfig struct {
 	// a group rebalance. This should be a stable identifier across restarts (e.g. Kubernetes pod name).
 	// When empty (default), static membership is not used.
 	InstanceID string `mapstructure:"instance_id" json:"instance_id" envconfig:"instance_id" yaml:"instance_id" toml:"instance_id" expose:"full" doc:"Stable Kafka consumer group instance ID for static membership. Prevents group rebalances during rolling restarts (e.g. use the Kubernetes pod name). Empty disables static membership."`
+
+	// StartOffset applies only to partitions without a committed offset in the consumer group.
+	StartOffset string `mapstructure:"start_offset" json:"start_offset" envconfig:"start_offset" default:"earliest" yaml:"start_offset" toml:"start_offset" expose:"full" doc:"Where to start consuming a partition that has no committed offset in the consumer group: <<earliest>> or <<latest>>. Does not affect partitions with committed offsets. Default <<earliest>>."`
 
 	// MethodHeader is a header name to extract method name from Kafka message.
 	// If provided in message, then payload must be just a serialized API request object.
@@ -937,6 +955,11 @@ func (c KafkaConsumerConfig) Validate() error {
 	}
 	if c.AssumeRoleARN != "" && c.SASLMechanism != "aws-msk-iam" {
 		return errors.New("assume_role_arn requires sasl_mechanism aws-msk-iam")
+	}
+	switch c.StartOffset {
+	case "", "earliest", "latest":
+	default:
+		return fmt.Errorf("unknown Kafka start_offset %q, must be earliest or latest", c.StartOffset)
 	}
 	return nil
 }
@@ -1033,9 +1056,9 @@ type NatsJetStreamConsumerConfig struct {
 	// Username is used for basic authentication (along with Password) if CredentialsFile is not provided.
 	Username string `mapstructure:"username" json:"username" envconfig:"username" toml:"username" yaml:"username" expose:"full" doc:"NATS username for basic authentication (used when credentials_file is not set)."`
 	// Password is used with Username for basic authentication.
-	Password string `mapstructure:"password" json:"password" envconfig:"password" toml:"password" yaml:"password" doc:"NATS password for basic authentication."`
+	Password string `mapstructure:"password" json:"password" envconfig:"password" toml:"password" yaml:"password" expose:"secret" doc:"NATS password for basic authentication."`
 	// Token is an alternative authentication mechanism if CredentialsFile and Username are not provided.
-	Token string `mapstructure:"token" json:"token" envconfig:"token" toml:"token" yaml:"token" doc:"NATS authentication token (used when credentials_file and username are not set)."`
+	Token string `mapstructure:"token" json:"token" envconfig:"token" toml:"token" yaml:"token" expose:"secret" doc:"NATS authentication token (used when credentials_file and username are not set)."`
 	// StreamName is the name of the NATS JetStream stream to use.
 	StreamName string `mapstructure:"stream_name" json:"stream_name" envconfig:"stream_name" toml:"stream_name" yaml:"stream_name" expose:"full" doc:"Name of the NATS JetStream stream to consume from."`
 	// UseExistingConsumer when enabled tells Centrifugo to use an existing consumer with
@@ -1178,7 +1201,7 @@ type AzureServiceBusPublicationDataModeConfig struct {
 // AzureServiceBusConsumerConfig holds configuration for the Azure Service Bus consumer.
 type AzureServiceBusConsumerConfig struct {
 	// ConnectionString is the full connection string used for connection-string–based authentication.
-	ConnectionString string `mapstructure:"connection_string" json:"connection_string" envconfig:"connection_string" yaml:"connection_string" toml:"connection_string" doc:"Azure Service Bus connection string for authentication. Used when use_azure_identity is <<false>>."`
+	ConnectionString string `mapstructure:"connection_string" json:"connection_string" envconfig:"connection_string" yaml:"connection_string" toml:"connection_string" expose:"secret" doc:"Azure Service Bus connection string for authentication. Used when use_azure_identity is <<false>>."`
 	// UseAzureIdentity toggles Azure Identity (AAD) authentication instead of connection strings.
 	UseAzureIdentity bool `mapstructure:"use_azure_identity" json:"use_azure_identity" envconfig:"use_azure_identity" yaml:"use_azure_identity" toml:"use_azure_identity" doc:"Enables Azure Active Directory (Managed Identity / Service Principal) authentication instead of a connection string."`
 	// FullyQualifiedNamespace is the Service Bus namespace, e.g. "your-namespace.servicebus.windows.net".
@@ -1188,7 +1211,7 @@ type AzureServiceBusConsumerConfig struct {
 	// ClientID is the Azure AD application (client) ID used for authentication.
 	ClientID string `mapstructure:"client_id" json:"client_id" envconfig:"client_id" yaml:"client_id" toml:"client_id" expose:"full" doc:"Azure AD application (client) ID. Required when use_azure_identity is <<true>>."`
 	// ClientSecret is the secret associated with the Azure AD application.
-	ClientSecret string `mapstructure:"client_secret" json:"client_secret" envconfig:"client_secret" yaml:"client_secret" toml:"client_secret" doc:"Azure AD application client secret. Required when use_azure_identity is <<true>>."`
+	ClientSecret string `mapstructure:"client_secret" json:"client_secret" envconfig:"client_secret" yaml:"client_secret" toml:"client_secret" expose:"secret" doc:"Azure AD application client secret. Required when use_azure_identity is <<true>>."`
 	// Queues is the list of the Azure Service Bus queues to consume from.
 	Queues []string `mapstructure:"queues" json:"queues" envconfig:"queues" yaml:"queues" toml:"queues" expose:"full" doc:"List of Azure Service Bus queue names to consume messages from."`
 	// UseSessions enables session-aware message handling.

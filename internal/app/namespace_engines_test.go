@@ -270,7 +270,7 @@ func TestNamespaceEnginesPublishReachesNamedBroker(t *testing.T) {
 	}
 	engines, cfgContainer, node := newNamespaceEnginesForTest(t, cfg)
 
-	defaultBroker, defaultPresence, err := createMemoryEngine(node)
+	defaultBroker, defaultPresence, err := createMemoryEngine(node, orderedPresenceCheck(cfgContainer))
 	require.NoError(t, err)
 	node.SetBroker(defaultBroker)
 	node.SetPresenceManager(defaultPresence)
@@ -283,24 +283,25 @@ func TestNamespaceEnginesPublishReachesNamedBroker(t *testing.T) {
 		engines.close()
 	})
 
+	ctx := context.Background()
 	named := engines.brokers["alpha"]
 	historyOptions := centrifuge.HistoryOptions{Filter: centrifuge.HistoryFilter{Limit: -1}}
 
 	_, err = node.Publish("iso:x", []byte(`{}`), centrifuge.WithHistory(10, 60*time.Second))
 	require.NoError(t, err)
-	pubs, _, err := named.History("iso:x", historyOptions)
+	pubs, _, err := named.History(ctx, "iso:x", historyOptions)
 	require.NoError(t, err)
 	require.Len(t, pubs, 1)
-	pubs, _, err = defaultBroker.History("iso:x", historyOptions)
+	pubs, _, err = defaultBroker.History(ctx, "iso:x", historyOptions)
 	require.NoError(t, err)
 	require.Empty(t, pubs)
 
 	_, err = node.Publish("other:x", []byte(`{}`), centrifuge.WithHistory(10, 60*time.Second))
 	require.NoError(t, err)
-	pubs, _, err = defaultBroker.History("other:x", historyOptions)
+	pubs, _, err = defaultBroker.History(ctx, "other:x", historyOptions)
 	require.NoError(t, err)
 	require.Len(t, pubs, 1)
-	pubs, _, err = named.History("other:x", historyOptions)
+	pubs, _, err = named.History(ctx, "other:x", historyOptions)
 	require.NoError(t, err)
 	require.Empty(t, pubs)
 }
@@ -367,6 +368,48 @@ func TestNamespaceEnginesBrokerNoAllocs(t *testing.T) {
 		})
 		require.Zero(t, allocs, "channel %s", ch)
 	}
+}
+
+// A named memory broker gets no presence manager which follows it: the memory one is local to the node, as the
+// broker is, so its channels use the default presence manager.
+func TestNamespaceEnginesMemoryBrokerUsesDefaultPresence(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Brokers = configtypes.NamedBrokers{memoryNamedBroker("alpha")}
+	cfg.Channel.Namespaces = configtypes.ChannelNamespaces{
+		{Name: "one", ChannelOptions: configtypes.ChannelOptions{BrokerName: "alpha"}},
+	}
+	engines, cfgContainer, node := newNamespaceEnginesForTest(t, cfg)
+	require.NoError(t, engines.create(node, cfgContainer))
+	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+
+	require.Contains(t, engines.brokers, "alpha")
+	require.Empty(t, engines.brokerPresence)
+
+	presenceManager, ok := engines.presenceManager("one:x")
+	require.False(t, ok)
+	require.Nil(t, presenceManager)
+}
+
+// A channel which selects a named presence manager gets that one, even when its named broker has a presence manager
+// which follows the broker.
+func TestNamespaceEnginesNamedPresenceManagerBeatsBrokerPresence(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Brokers = configtypes.NamedBrokers{memoryNamedBroker("alpha")}
+	cfg.PresenceManagers = configtypes.NamedPresenceManagers{memoryNamedPresenceManager("presence")}
+	cfg.Channel.Namespaces = configtypes.ChannelNamespaces{
+		{Name: "two", ChannelOptions: configtypes.ChannelOptions{BrokerName: "alpha", PresenceManagerName: "presence"}},
+	}
+	engines, cfgContainer, node := newNamespaceEnginesForTest(t, cfg)
+	require.NoError(t, engines.create(node, cfgContainer))
+	t.Cleanup(func() { _ = node.Shutdown(context.Background()) })
+
+	followingPresence, err := createMemoryPresenceManager(node, orderedPresenceCheck(cfgContainer))
+	require.NoError(t, err)
+	engines.brokerPresence["alpha"] = followingPresence
+
+	presenceManager, ok := engines.presenceManager("two:x")
+	require.True(t, ok)
+	require.Same(t, engines.presenceManagers["presence"], presenceManager)
 }
 
 func BenchmarkNamespaceEnginesBroker(b *testing.B) {

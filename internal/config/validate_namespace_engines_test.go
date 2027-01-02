@@ -125,13 +125,6 @@ func TestValidateNamespaceEngines(t *testing.T) {
 			wantErr: "unknown broker type: redisnats",
 		},
 		{
-			name: "redisnats section on a named broker is refused",
-			modify: func(cfg *Config) {
-				cfg.Brokers[0].RedisNats = &configtypes.RedisNatsBroker{}
-			},
-			wantErr: `brokers "broadcast": redisnats is not supported on named brokers`,
-		},
-		{
 			name: "disabled broker with unknown type is still checked",
 			modify: func(cfg *Config) {
 				cfg.Brokers[2].Enabled = false
@@ -227,29 +220,12 @@ func TestValidateNamespaceEngines(t *testing.T) {
 			wantErr: "",
 		},
 		{
-			name: "broker_name with join_leave on a map namespace is refused",
+			name: "broker_name with join_leave on a map namespace is accepted",
 			modify: func(cfg *Config) {
 				cfg.Channel.Namespaces[1].SubscriptionType = "map"
 				cfg.Channel.Namespaces[1].JoinLeave = true
 			},
-			wantErr: `namespace "rates": broker_name "rates" with join_leave is not supported for subscription_type "map"`,
-		},
-		{
-			name: "broker_name with join_leave on a map_clients namespace is refused",
-			modify: func(cfg *Config) {
-				cfg.Channel.Namespaces[1].SubscriptionType = "map_clients"
-				cfg.Channel.Namespaces[1].JoinLeave = true
-			},
-			wantErr: `namespace "rates": broker_name "rates" with join_leave is not supported for subscription_type "map_clients"`,
-		},
-		{
-			name: "broker_name with join_leave on channel.without_namespace of a map_users subscription is refused",
-			modify: func(cfg *Config) {
-				cfg.Channel.WithoutNamespace.BrokerName = "rates"
-				cfg.Channel.WithoutNamespace.SubscriptionType = "map_users"
-				cfg.Channel.WithoutNamespace.JoinLeave = true
-			},
-			wantErr: `channel.without_namespace: broker_name "rates" with join_leave is not supported for subscription_type "map_users"`,
+			wantErr: "",
 		},
 		{
 			name: "broker_name on a map namespace without join_leave is accepted",
@@ -670,16 +646,6 @@ func TestValidateNamespaceEngines(t *testing.T) {
 				}
 			},
 			wantErr: `map_brokers "cursors" and map_brokers "scores" use the same PostgreSQL and the same table_prefix`,
-		},
-		{
-			name: "default redisnats broker and a named redis broker with the same prefix",
-			modify: func(cfg *Config) {
-				cfg.Broker.Enabled = true
-				cfg.Broker.Type = "redisnats"
-				cfg.Broker.Redis.Prefix = "centrifugo-broadcast"
-				cfg.Broker.Redis.Redis.Address = []string{"redis://10.0.0.2:6379"}
-			},
-			wantErr: `broker and brokers "broadcast" use the same Redis and overlapping prefixes`,
 		},
 		{
 			name: "controller of type redis",

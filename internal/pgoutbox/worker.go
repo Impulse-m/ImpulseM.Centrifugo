@@ -34,15 +34,27 @@ type Worker struct {
 	PollInterval time.Duration
 
 	// NotifyCh is an optional wakeup channel driven by a LISTEN/NOTIFY
-	// loop. A non-blocking send on this channel wakes the idle wait.
+	// loop: Notifier.C of the shard this worker owns. It must not be shared
+	// with another Worker, since a signal is consumed by one receiver.
+	// A non-blocking send on this channel wakes the idle wait.
 	// nil is fine — a nil channel in a select case is runtime-inert
 	// (blocks forever, never fires). NotifyCh must never be closed
 	// by the sender; see package doc for the invariant.
 	NotifyCh <-chan struct{}
 
+	// EmptyReadRetryDelay, when above zero, retries a read which found
+	// nothing after a NotifyCh wakeup: first after this delay, then after
+	// twice the previous one, while the delays add up to no more than
+	// PollInterval. A new wakeup starts over. Set it when reading from a
+	// replica, which may not have replayed the notified rows yet; on the
+	// primary an empty read after a wakeup means there is nothing new.
+	EmptyReadRetryDelay time.Duration
+
 	// InitCursor is called once at startup (with in-place retry on error)
 	// to bootstrap the cursor value. Typically implemented as
-	// SELECT COALESCE(MAX(id), 0) FROM <stream_table> on the Pool.
+	// SELECT COALESCE(MAX(id), 0) FROM <stream_table> WHERE shard_id = <shard>
+	// on the Pool. The MAX must be of the shard: ids follow the commit order
+	// only within it.
 	InitCursor func(ctx context.Context, pool *pgxpool.Pool) (int64, error)
 
 	// ProcessBatch fetches and delivers the next batch of rows whose id
@@ -62,6 +74,7 @@ func (w *Worker) Run(ctx context.Context, closeCh <-chan struct{}) {
 	if !ok {
 		return
 	}
+	retry := emptyReadRetry{first: w.EmptyReadRetryDelay, limit: w.PollInterval}
 
 	for {
 		select {
@@ -94,6 +107,7 @@ func (w *Worker) Run(ctx context.Context, closeCh <-chan struct{}) {
 
 		// If we made progress, loop immediately to try for more.
 		if !idle {
+			retry.found()
 			continue
 		}
 
@@ -105,7 +119,9 @@ func (w *Worker) Run(ctx context.Context, closeCh <-chan struct{}) {
 		case <-ctx.Done():
 			return
 		case <-w.NotifyCh:
-		case <-time.After(w.PollInterval):
+			retry.notified()
+		case <-time.After(retry.idleWait(w.PollInterval)):
+			retry.waited()
 		}
 	}
 }

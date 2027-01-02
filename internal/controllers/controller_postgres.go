@@ -11,10 +11,10 @@ import (
 
 	"github.com/centrifugal/centrifugo/v6/internal/configtypes"
 	"github.com/centrifugal/centrifugo/v6/internal/pgoutbox"
-	"github.com/centrifugal/centrifugo/v6/internal/tools"
 
 	"github.com/centrifugal/centrifuge"
 	"github.com/centrifugal/centrifugo/v6/internal/pgschema"
+	"github.com/centrifugal/centrifugo/v6/internal/tools"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog/log"
 )
@@ -36,7 +36,12 @@ func (c *PostgresController) tablePrefix() string {
 	return strings.TrimRight(c.conf.TablePrefix, "_") + "_"
 }
 
-var controllerSchemaVersion = 1
+// controllerSchemaVersion is the current schema version. Bump it when the
+// schema template changes in a way existing installs must pick up: a version
+// below it skips the fast path, so EnsureSchema re-runs the DDL and re-creates
+// the functions. Version 2: controller_publish sends the shard id as the
+// NOTIFY payload.
+var controllerSchemaVersion = 2
 
 // PostgresControllerConfig configures the PostgreSQL controller.
 type PostgresControllerConfig struct {
@@ -150,7 +155,7 @@ type PostgresController struct {
 	poolsOnce    sync.Once
 	cancelCtx    context.Context
 	cancelFunc   context.CancelFunc
-	notifyCh     chan struct{}
+	notifier     *pgoutbox.Notifier
 	// wg tracks the goroutines started by RegisterControlEventHandler.
 	wg sync.WaitGroup
 
@@ -176,7 +181,7 @@ func NewPostgresController(node *centrifuge.Node, conf PostgresControllerConfig)
 
 	ctx := context.Background()
 
-	poolConfig, err := pgxpool.ParseConfig(conf.DSN)
+	poolConfig, err := tools.ParsePostgresDSN(conf.DSN)
 	if err != nil {
 		return nil, fmt.Errorf("error parsing postgres DSN: %w", err)
 	}
@@ -203,12 +208,12 @@ func NewPostgresController(node *centrifuge.Node, conf PostgresControllerConfig)
 		closeCh:    make(chan struct{}),
 		cancelCtx:  cancelCtx,
 		cancelFunc: cancelFunc,
-		notifyCh:   make(chan struct{}, 1),
+		notifier:   pgoutbox.NewNotifier(conf.NumShards),
 		readPool:   conf.ReadPool,
 	}
 
 	if conf.NotifyDSN != "" {
-		nCfg, err := pgxpool.ParseConfig(conf.NotifyDSN)
+		nCfg, err := tools.ParsePostgresDSN(conf.NotifyDSN)
 		if err != nil {
 			pool.Close()
 			cancelFunc()
@@ -301,10 +306,13 @@ func (c *PostgresController) EnsureSchema(ctx context.Context) error {
 		}
 	}
 
-	// The controller has no migrations registered today (controllerSchemaVersion=1).
-	// When the first one ships it goes here, mirroring pgmapbroker/pgstreambroker
-	// — pgschema.ApplyMigrationInTx per version with a single MigrationVariant
-	// (controller has just one prefix), before the DDL render below. Migration
+	// The controller has no migrations registered today. When the first one
+	// ships it goes here, mirroring pgmapbroker/pgstreambroker: the migrations
+	// AND the DDL below run under pgschema.AcquireMigrationLock (a migration
+	// running while another node's DDL creates the same functions fails), with
+	// pgschema.ApplyMigrationInTx per version and a single MigrationVariant
+	// (controller has just one prefix), before the DDL render below, which an
+	// upgrade runs only if pgschema.DDLObjectsExist reports false. Migration
 	// SQL should use the same __PREFIX__ placeholder as the schema template
 	// so it works with any user-configured TablePrefix.
 
@@ -407,22 +415,25 @@ func (c *PostgresController) RegisterControlEventHandler(h centrifuge.ControlEve
 	c.eventHandler = h
 	c.myNodeID = c.node.ID()
 
-	// Pre-initialize the outbox cursor before launching worker goroutines so
-	// that any message published after RegisterControlEventHandler returns is
-	// guaranteed to be delivered. Without this, a goroutine scheduled late
-	// could call initCursor after a message was already inserted, see that ID
-	// as MAX(id), and silently skip it (observed as flaky broadcast tests in
-	// CI). Same pattern as pgmapbroker/pgstreambroker.
-	initialCursor, err := c.initCursor(c.cancelCtx, c.pool)
-	if err != nil {
-		c.logError("pre-init outbox cursor", err)
-		initialCursor = 0
+	// Read the cursors before launching worker goroutines, so that any message
+	// committed after RegisterControlEventHandler returns is delivered: a
+	// goroutine scheduled late could see the id of that message as MAX(id) and
+	// skip it. A cursor must not default to 0 when the read fails, all the
+	// control messages kept would be handled again. Same as in
+	// pgmapbroker/pgstreambroker.
+	cursors := make([]int64, c.conf.NumShards)
+	for i := range cursors {
+		cursor, err := c.initCursor(c.cancelCtx, c.getReadPool(), i)
+		if err != nil {
+			return fmt.Errorf("postgres controller: init outbox cursor of shard %d: %w", i, err)
+		}
+		cursors[i] = cursor
 	}
 
 	// Start one outbox worker per shard. With NumShards=1 (default),
 	// a single worker polls all messages.
-	for i := 0; i < c.conf.NumShards; i++ {
-		c.goWorker(func() { c.runOutboxWorker(i, initialCursor) })
+	for i, cursor := range cursors {
+		c.goWorker(func() { c.runOutboxWorker(i, cursor) })
 	}
 
 	// Start notification listener if enabled.
@@ -497,11 +508,17 @@ func (c *PostgresController) Close(ctx context.Context) error {
 	return err
 }
 
-// initCursor bootstraps the cursor from MAX(id) of the messages table.
-func (c *PostgresController) initCursor(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
+// initCursor bootstraps a worker cursor from MAX(id) of its shard in the
+// messages table.
+//
+// The cursor is per shard: ids follow the commit order only within a shard, so
+// MAX(id) of the whole table may be ahead of a row of this shard which is not
+// committed yet. The pool must be the one the worker polls: a replica may not
+// have replayed the rows the primary already has.
+func (c *PostgresController) initCursor(ctx context.Context, pool *pgxpool.Pool, shardID int) (int64, error) {
 	var cursor int64
 	err := pool.QueryRow(ctx, fmt.Sprintf(
-		`SELECT COALESCE(MAX(id), 0) FROM %s`, c.names.messages)).Scan(&cursor)
+		`SELECT COALESCE(MAX(id), 0) FROM %s WHERE shard_id = $1`, c.names.messages), shardID).Scan(&cursor)
 	return cursor, err
 }
 
@@ -514,7 +531,9 @@ func (c *PostgresController) runOutboxWorker(shardIdx int, initialCursor int64) 
 		Pool:         c.getReadPool(),
 		ShardIDs:     []int{shardIdx},
 		PollInterval: c.conf.PollInterval,
-		NotifyCh:     c.notifyCh,
+		NotifyCh:     c.notifier.C(shardIdx),
+		// A replica may not have replayed the notified rows yet.
+		EmptyReadRetryDelay: pgoutbox.EmptyReadRetryDelayFor(c.getReadPool(), c.pool),
 		InitCursor: func(ctx context.Context, p *pgxpool.Pool) (int64, error) {
 			return initialCursor, nil
 		},
@@ -533,7 +552,7 @@ func (c *PostgresController) runNotificationListener() {
 	l := &pgoutbox.NotificationListener{
 		Pool:     pool,
 		Channel:  c.names.notifyChannel,
-		NotifyCh: c.notifyCh,
+		Notifier: c.notifier,
 		ErrorFn:  c.logError,
 		OnReady:  func() { c.notifyListenerReady.Store(true) },
 	}

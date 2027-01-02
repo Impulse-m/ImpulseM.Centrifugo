@@ -2,38 +2,100 @@ package confighelpers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/centrifugal/centrifugo/v6/internal/configtypes"
 	"github.com/centrifugal/centrifugo/v6/internal/redisiam"
+	"github.com/centrifugal/centrifugo/v6/internal/tools"
 
 	"github.com/centrifugal/centrifuge"
 )
 
 func CentrifugeRedisBroker(n *centrifuge.Node, prefix string, shards []*centrifuge.RedisShard, cfg configtypes.RedisBrokerCommon, skipPubSub bool) (*centrifuge.RedisBroker, error) {
 	return centrifuge.NewRedisBroker(n, centrifuge.RedisBrokerConfig{
-		Shards:     shards,
-		Prefix:     prefix,
-		UseLists:   cfg.UseLists,
-		SkipPubSub: skipPubSub,
+		Shards:                   shards,
+		Prefix:                   prefix,
+		UseLists:                 cfg.UseLists,
+		SkipPubSub:               skipPubSub,
+		DetectLostWrites:         cfg.DetectLostWrites,
+		DetectLostWritesWithInfo: cfg.DetectLostWritesWithInfo,
+		PubSubQueueMaxSize:       cfg.PubSubQueueMaxSize,
 	})
 }
 
-func CentrifugeRedisPresenceManager(n *centrifuge.Node, prefix string, shards []*centrifuge.RedisShard, cfg configtypes.RedisPresenceManagerCommon) (*centrifuge.RedisPresenceManager, error) {
+func CentrifugeRedisPresenceManager(n *centrifuge.Node, prefix string, shards []*centrifuge.RedisShard, cfg configtypes.RedisPresenceManagerCommon, ordered OrderedPresence) (*centrifuge.RedisPresenceManager, error) {
 	presenceManagerConfig := centrifuge.RedisPresenceManagerConfig{
 		Shards:          shards,
 		Prefix:          prefix,
 		PresenceTTL:     cfg.PresenceTTL.ToDuration(),
 		UseHashFieldTTL: cfg.PresenceHashFieldTTL,
+		LeaveOnExpire:   cfg.PresenceLeaveOnExpire,
 	}
 	if cfg.PresenceUserMapping {
 		presenceManagerConfig.EnableUserMapping = func(_ string) bool {
 			return true
 		}
 	}
+	if err := setOrderedPresence(&presenceManagerConfig, ordered); err != nil {
+		return nil, err
+	}
 	return centrifuge.NewRedisPresenceManager(n, presenceManagerConfig)
+}
+
+// OrderedPresence is the ordered presence (presence_ordered) of a presence
+// manager.
+type OrderedPresence struct {
+	// Check tells whether a channel has ordered presence.
+	Check func(channel string) bool
+	// Configured is true when the config has presence_ordered.
+	Configured bool
+}
+
+// setOrderedPresence sets the ordered presence of a Redis presence manager
+// where it is available (it needs presence_leave_on_expire). Where it is not, a
+// config with presence_ordered is refused, and without it ordered presence
+// stays off (also if a reload turns it on: ordered reads are bad requests).
+func setOrderedPresence(conf *centrifuge.RedisPresenceManagerConfig, ordered OrderedPresence) error {
+	cluster := false
+	for _, s := range conf.Shards {
+		if s.Mode() == centrifuge.RedisShardModeCluster {
+			cluster = true
+			break
+		}
+	}
+	if conf.LeaveOnExpire && cluster && conf.NumShardedPubSubPartitions == 0 {
+		return errors.New("presence_leave_on_expire is not supported in Redis Cluster")
+	}
+	return setOrderedPresenceTopology(conf, ordered, cluster)
+}
+
+// setOrderedPresenceTopology is setOrderedPresence with the shards' topology
+// given: cluster tells whether any shard is a Redis Cluster.
+func setOrderedPresenceTopology(conf *centrifuge.RedisPresenceManagerConfig, ordered OrderedPresence, cluster bool) error {
+	if ordered.Check == nil {
+		return nil
+	}
+	var unavailable string
+	if conf.UseHashFieldTTL {
+		unavailable = "with presence_hash_field_ttl"
+	} else if cluster && conf.NumShardedPubSubPartitions == 0 {
+		unavailable = "in Redis Cluster"
+	} else if !conf.LeaveOnExpire {
+		unavailable = "without presence_leave_on_expire"
+	}
+	if unavailable != "" {
+		if ordered.Configured {
+			return fmt.Errorf("presence_ordered is not available %s", unavailable)
+		}
+		return nil
+	}
+	conf.OrderedPresence = ordered.Check
+	return nil
 }
 
 func addRedisShardCommonSettings(shardConf *centrifuge.RedisShardConfig, redisConf configtypes.Redis, credentialsProvider redisiam.Provider) error {
@@ -51,6 +113,7 @@ func addRedisShardCommonSettings(shardConf *centrifuge.RedisShardConfig, redisCo
 	}
 	shardConf.ConnectTimeout = redisConf.ConnectTimeout.ToDuration()
 	shardConf.IOTimeout = redisConf.IOTimeout.ToDuration()
+	shardConf.StartupWaitTimeout = redisConf.StartupWaitTimeout.ToDuration()
 	shardConf.ForceRESP2 = redisConf.ForceResp2
 	if credentialsProvider != nil {
 		shardConf.AuthCredentialsFn = func(_ centrifuge.RedisAuthCredentialsContext) (centrifuge.RedisAuthCredentials, error) {
@@ -87,7 +150,7 @@ func getRedisShardConfigs(redisConf configtypes.Redis) ([]centrifuge.RedisShardC
 			clusterAddresses := strings.Split(clusterAddress, ",")
 			for _, address := range clusterAddresses {
 				if _, _, err := net.SplitHostPort(address); err != nil {
-					return nil, fmt.Errorf("malformed Redis Cluster address: %s", address)
+					return nil, fmt.Errorf("malformed Redis Cluster address: %s", tools.HideCredentials(address))
 				}
 			}
 			conf := &centrifuge.RedisShardConfig{
@@ -112,7 +175,7 @@ func getRedisShardConfigs(redisConf configtypes.Redis) ([]centrifuge.RedisShardC
 			sentinelAddresses := strings.Split(sentinelAddress, ",")
 			for _, address := range sentinelAddresses {
 				if _, _, err := net.SplitHostPort(address); err != nil {
-					return nil, fmt.Errorf("malformed Redis Sentinel address: %s", address)
+					return nil, fmt.Errorf("malformed Redis Sentinel address: %s", tools.HideCredentials(address))
 				}
 			}
 			conf := &centrifuge.RedisShardConfig{
@@ -145,6 +208,9 @@ func getRedisShardConfigs(redisConf configtypes.Redis) ([]centrifuge.RedisShardC
 		redisAddresses = []string{"127.0.0.1:6379"}
 	}
 	for _, redisAddress := range redisAddresses {
+		if err := checkRedisAddress(redisAddress); err != nil {
+			return nil, err
+		}
 		conf := &centrifuge.RedisShardConfig{
 			Address: redisAddress,
 		}
@@ -215,4 +281,23 @@ func mergeModes(modes []string) string {
 	}
 
 	return strings.Join(result, ",")
+}
+
+// checkRedisAddress returns the errors centrifuge has for a malformed address,
+// but without the address in the text: it may have a password.
+func checkRedisAddress(address string) error {
+	if !strings.Contains(address, "://") {
+		return nil
+	}
+	u, err := url.Parse(address)
+	if err != nil {
+		return fmt.Errorf("malformed Redis address: %w", tools.HideURL(err))
+	}
+	if u.Scheme == "unix" || u.Path == "" {
+		return nil
+	}
+	if _, err := strconv.Atoi(strings.TrimPrefix(u.Path, "/")); err != nil {
+		return errors.New("malformed Redis address: what follows the host is not a number of Redis DB")
+	}
+	return nil
 }

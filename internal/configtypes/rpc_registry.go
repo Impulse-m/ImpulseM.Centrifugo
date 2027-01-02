@@ -132,7 +132,7 @@ const (
 // connection, from the verified connection token, and which a method with credential identity forwards.
 type RPCRegistryIdentity struct {
 	// Key is the HS256 key which signs identities. It is a secret, so it is not shown by the config output.
-	Key string `mapstructure:"key" json:"key" envconfig:"key" yaml:"key" toml:"key" doc:"HS256 key which signs the identity credential, 32 bytes or more. Every service which verifies identities needs it, so set it only where those services are trusted as the node is. Read at start: a change needs a restart."`
+	Key string `mapstructure:"key" json:"key" envconfig:"key" yaml:"key" toml:"key" expose:"secret" doc:"HS256 key which signs the identity credential, 32 bytes or more. Every service which verifies identities needs it, so set it only where those services are trusted as the node is. Read at start: a change needs a restart."`
 	// Kid is the kid header of every identity.
 	Kid string `mapstructure:"kid" json:"kid" envconfig:"kid" yaml:"kid" toml:"kid" expose:"full" doc:"kid header of every identity. Required with key. Letters, digits and the characters _ . : / -, up to 128. Read at start: a change needs a restart."`
 	// Issuer is the iss claim of every identity.

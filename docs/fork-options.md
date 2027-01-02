@@ -15,9 +15,10 @@ Singleflight for `History`, `Presence` and `PresenceStats` (`singleflight.enable
 `shared_position_sync` channel option (namespace or `channel.without_namespace`): the node checks stream position once per channel per `client.channel_position_check_delay` instead of once per subscriber, so position checks cost one broker request per channel per interval.
 
   * Requires `force_positioning`, `allow_positioning`, `force_recovery` or `allow_recovery`, and a `client.channel_position_check_delay` greater than zero.
-  * Detection latency: one to two `client.channel_position_check_delay` intervals for a node-wide loss, one interval for a single client.
-  * `client.channel_position_check_delay` must exceed the broker's worst-case PUB/SUB lag, otherwise a publication in flight is reported as a loss.
-  * A broker that lost the tail of a stream but kept its epoch (e.g. a Redis failover with async replication) is detected when the stream top falls behind what the node already delivered, confirmed over two intervals. A client ahead of the cached stream top is valid unless the top was fetched after its last update.
+  * Every subscriber is compared with the stream top which the channel's check read, not only the one whose check read it.
+  * Detection latency: one `client.channel_position_check_delay` interval plus one second. A subscriber behind the top is compared again after a pause of one second, since a publication may still be on its way, and only one which is still behind gets insufficient state.
+  * A broker that lost the tail of a stream but kept its epoch (e.g. a Redis failover with async replication) is detected when a subscriber is ahead of the stream top. The top is read once more, and the subscribers ahead of it are told at once.
+  * The checks are counted in `centrifugo_node_position_checks_total` by `result` (`valid`, `behind`, `invalid`, `error`) and `shared`. `behind` is not a loss yet, see the pause above.
   * Options are applied when a channel's first subscriber arrives on the node. A config change applies to a channel after it empties.
   * Enabling it for the first time (no channel used it at startup) requires a node restart: when no channel options use it, the node skips the per-publication lookup entirely.
 
@@ -28,10 +29,6 @@ Singleflight for `History`, `Presence` and `PresenceStats` (`singleflight.enable
 ## Message batching
 
 `client.max_messages_in_frame`, as in the [PRO docs on message batching](https://centrifugal.dev/docs/pro/client_msg_batching): the maximum number of messages joined into one transport frame, default `16`, `-1` for no limit. `1` writes each message in its own frame, so `websocket.write_timeout` covers one reply. Only frame boundaries change: the same messages leave in the same order. The other batching keys of that page are not implemented.
-
-## JWKS response size limit
-
-JWKS responses are read up to 1 MiB per key set. A larger body fails that load with an error, so the node keeps the key set it has. This is a defect fix on by default (unbounded memory from a remote endpoint), and it has no key.
 
 ## JWKS stale key age
 

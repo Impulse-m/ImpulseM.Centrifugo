@@ -40,7 +40,7 @@ func NewPostgresConsumer(
 	if config.PartitionPollInterval == 0 {
 		config.PartitionPollInterval = configtypes.Duration(300 * time.Millisecond)
 	}
-	conf, err := pgxpool.ParseConfig(config.DSN)
+	conf, err := tools.ParsePostgresDSN(config.DSN)
 	if err != nil {
 		return nil, fmt.Errorf("error parsing postgresql DSN: %w", err)
 	}
@@ -73,7 +73,7 @@ func NewPostgresConsumer(
 	}
 
 	if config.PartitionNotificationChannel != "" && config.PartitionNotificationDSN != "" {
-		nCfg, err := pgxpool.ParseConfig(config.PartitionNotificationDSN)
+		nCfg, err := tools.ParsePostgresDSN(config.PartitionNotificationDSN)
 		if err != nil {
 			pool.Close()
 			return nil, fmt.Errorf("error parsing partition notification DSN: %w", err)

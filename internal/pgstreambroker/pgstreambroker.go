@@ -31,6 +31,8 @@ import (
 	"time"
 
 	"github.com/centrifugal/centrifugo/v6/internal/configtypes"
+	"github.com/centrifugal/centrifugo/v6/internal/pgemptymeta"
+	"github.com/centrifugal/centrifugo/v6/internal/pgoutbox"
 	"github.com/centrifugal/centrifugo/v6/internal/pgschema"
 	"github.com/centrifugal/centrifugo/v6/internal/pgshard"
 	"github.com/centrifugal/centrifugo/v6/internal/tools"
@@ -44,16 +46,25 @@ import (
 //go:embed internal/sql/schema.sql
 var postgresSchemaTemplate string
 
+//go:embed internal/sql/migrations/002.sql
+var schemaMigration2 string
+
+//go:embed internal/sql/migrations/003.sql
+var schemaMigration3 string
+
 // schemaVersion is the current schema version. Bump when adding migrations.
-var schemaVersion = 1
+var schemaVersion = 3
 
 // schemaMigrations maps target version to a migration SQL TEMPLATE using the
 // same placeholders as `schema.sql` (`__PREFIX__`, `__DATA_TYPE__`,
 // `__STREAM_TABLE__`). EnsureSchema renders the template once per variant
 // (jsonb + binary) and runs both rendered SQLs in a single transaction with
 // atomic schema_version bumps across both prefix tables — see
-// pgmapbroker.schemaMigrations for the full contract. Empty for v1.
-var schemaMigrations = map[int]string{}
+// pgmapbroker.schemaMigrations for the full contract.
+var schemaMigrations = map[int]string{
+	2: schemaMigration2,
+	3: schemaMigration3,
+}
 
 func init() {
 	pgschema.ValidateMigrationMap("pgstreambroker", schemaVersion, schemaMigrations)
@@ -265,8 +276,8 @@ type PostgresStreamBrokerConfig struct {
 	// Broker is an optional Broker (e.g. RedisBroker) for PUB/SUB fan-out.
 	// When set, outbox workers use advisory locks (one worker per shard
 	// across all nodes) and publish via the inner Broker instead of
-	// HandlePublication directly. PublishJoin/PublishLeave bypass PG
-	// entirely and go through the inner broker.
+	// HandlePublication directly. Join/leave then go through the presence
+	// manager of the inner broker's type, not through PG.
 	Broker centrifuge.Broker
 
 	// PartitionLookaheadDays controls how many future daily partitions to
@@ -346,15 +357,19 @@ type PostgresStreamBroker struct {
 	readPools    []*pgxpool.Pool
 	notifyPool   *pgxpool.Pool // Dedicated single-conn pool for LISTEN; nil = use pool
 	eventHandler centrifuge.BrokerEventHandler
-	closeCh      chan struct{}
-	closeOnce    sync.Once
-	poolsOnce    sync.Once
-	running      atomic.Bool
-	cancelCtx    context.Context
-	cancelFunc   context.CancelFunc
-	notifyCh     chan struct{}
-	sampler      *metricsSampler
-	// wg tracks the goroutines started by RegisterBrokerEventHandler.
+	// presenceHandler receives the join/leave rows of the outbox, set by the
+	// PresenceManager (after the outbox loops started).
+	presenceHandler atomic.Pointer[centrifuge.PresenceEventHandler]
+	closeCh         chan struct{}
+	closeOnce       sync.Once
+	poolsOnce       sync.Once
+	running         atomic.Bool
+	cancelCtx       context.Context
+	cancelFunc      context.CancelFunc
+	notifier        *pgoutbox.Notifier // nil when UseNotify is false
+	sampler         *metricsSampler
+	emptyMeta       *pgemptymeta.Lazy
+	// wg tracks the goroutines started by RegisterEventHandler.
 	wg sync.WaitGroup
 
 	// notifyListenerReady flips true after the LISTEN command succeeds on
@@ -371,14 +386,14 @@ type PostgresStreamBroker struct {
 	// acquisition and the snapshot would be observed by InitCursor and
 	// skipped. Only the LockWorker path sets this; left as nil for the
 	// non-fan-out Worker path (which uses a pre-init cursor synchronously
-	// in RegisterBrokerEventHandler and so doesn't have this race).
+	// in RegisterEventHandler and so doesn't have this race).
 	workersInitialized []atomic.Bool
 }
 
 var _ centrifuge.Broker = (*PostgresStreamBroker)(nil)
 
 // NewPostgresStreamBroker constructs a new PostgresStreamBroker. Call EnsureSchema
-// after construction and then RegisterBrokerEventHandler.
+// after construction and then RegisterEventHandler.
 func NewPostgresStreamBroker(n *centrifuge.Node, conf PostgresStreamBrokerConfig) (*PostgresStreamBroker, error) {
 	conf.setDefaults()
 
@@ -391,7 +406,7 @@ func NewPostgresStreamBroker(n *centrifuge.Node, conf PostgresStreamBrokerConfig
 
 	ctx := context.Background()
 
-	poolConfig, err := pgxpool.ParseConfig(conf.DSN)
+	poolConfig, err := tools.ParsePostgresDSN(conf.DSN)
 	if err != nil {
 		return nil, fmt.Errorf("postgres stream broker: parse config: %w", err)
 	}
@@ -411,7 +426,7 @@ func NewPostgresStreamBroker(n *centrifuge.Node, conf PostgresStreamBrokerConfig
 
 	var readPools []*pgxpool.Pool
 	for i, dsn := range conf.ReplicaDSN {
-		rcfg, err := pgxpool.ParseConfig(dsn)
+		rcfg, err := tools.ParsePostgresDSN(dsn)
 		if err != nil {
 			pool.Close()
 			for _, rp := range readPools {
@@ -456,10 +471,20 @@ func NewPostgresStreamBroker(n *centrifuge.Node, conf PostgresStreamBrokerConfig
 		workersInitialized: make([]atomic.Bool, conf.NumShards),
 	}
 	b.sampler = newMetricsSampler(b)
+	b.emptyMeta = pgemptymeta.NewLazy(pool, b.names.meta, func(ch string) bool { return n.Hub().NumSubscribers(ch) > 0 }, func(k *pgemptymeta.Keeper) {
+		if b.cancelCtx.Err() != nil {
+			return
+		}
+		b.goWorker(func() {
+			k.Run(b.cancelCtx, n.Config().ClientChannelPositionCheckDelay, func(err error) {
+				b.logErrorMsg("error keeping meta of empty channels", err)
+			})
+		})
+	})
 	if conf.UseNotify {
-		b.notifyCh = make(chan struct{}, 1)
+		b.notifier = pgoutbox.NewNotifier(conf.NumShards)
 		if conf.NotifyDSN != "" {
-			nCfg, err := pgxpool.ParseConfig(conf.NotifyDSN)
+			nCfg, err := tools.ParsePostgresDSN(conf.NotifyDSN)
 			if err != nil {
 				pool.Close()
 				for _, rp := range readPools {
@@ -549,23 +574,12 @@ func (e *PostgresStreamBroker) goWorker(f func()) {
 	}()
 }
 
-// RegisterBrokerEventHandler registers the event handler and starts background workers.
-func (e *PostgresStreamBroker) RegisterBrokerEventHandler(h centrifuge.BrokerEventHandler) error {
+// RegisterEventHandler registers the event handler and starts background workers.
+func (e *PostgresStreamBroker) RegisterEventHandler(h centrifuge.BrokerEventHandler) error {
 	e.eventHandler = h
 
 	if e.running.Swap(true) {
 		return errors.New("postgres stream broker: already running")
-	}
-
-	// Pre-initialize the outbox cursor before launching worker goroutines so
-	// that any message published after RegisterBrokerEventHandler returns is
-	// guaranteed to be delivered. Without this, a goroutine scheduled late
-	// could call initOutboxCursor after a message was already inserted, see
-	// that ID as MAX(id), and silently skip it.
-	initialCursor, err := e.initOutboxCursor(e.cancelCtx, e.pool)
-	if err != nil {
-		e.logErrorMsg("pre-init outbox cursor", err)
-		initialCursor = 0
 	}
 
 	if len(e.readPools) > 0 {
@@ -573,19 +587,36 @@ func (e *PostgresStreamBroker) RegisterBrokerEventHandler(h centrifuge.BrokerEve
 	}
 
 	if e.conf.Broker != nil {
-		if err := e.conf.Broker.RegisterBrokerEventHandler(h); err != nil {
+		if err := e.conf.Broker.RegisterEventHandler(h); err != nil {
 			return fmt.Errorf("postgres stream broker: register inner broker: %w", err)
 		}
 		for i := 0; i < e.conf.NumShards; i++ {
-			e.goWorker(func() { e.runOutboxWorkerWithLock(i, initialCursor) })
+			e.goWorker(func() { e.runOutboxWorkerWithLock(i) })
 		}
 	} else {
-		if e.conf.UseNotify {
-			e.goWorker(e.runNotificationListener)
+		// Read the cursors before launching worker goroutines, so that any
+		// message committed after RegisterEventHandler returns is delivered: a
+		// goroutine scheduled late could see the id of that message as MAX(id)
+		// and skip it. A cursor must not default to 0 when the read fails, all
+		// the rows kept would be delivered again.
+		cursors := make([]int64, e.conf.NumShards)
+		for i := range cursors {
+			pool, _ := e.outboxWorkerConfig(i)
+			cursor, err := e.initOutboxCursor(e.cancelCtx, pool, i)
+			if err != nil {
+				return fmt.Errorf("postgres stream broker: init outbox cursor of shard %d: %w", i, err)
+			}
+			cursors[i] = cursor
 		}
-		for i := 0; i < e.conf.NumShards; i++ {
-			e.goWorker(func() { e.runOutboxWorker(i, initialCursor) })
+		for i, cursor := range cursors {
+			e.goWorker(func() { e.runOutboxWorker(i, cursor) })
 		}
+	}
+
+	// The listener wakes the workers of both kinds: with a fan-out Broker,
+	// the worker of a shard on the node holding the shard's lock.
+	if e.conf.UseNotify {
+		e.goWorker(e.runNotificationListener)
 	}
 
 	e.goWorker(e.runCleanupWorker)
@@ -604,6 +635,7 @@ func (e *PostgresStreamBroker) Subscribe(channels ...string) error {
 
 // Unsubscribe mirrors Subscribe.
 func (e *PostgresStreamBroker) Unsubscribe(channels ...string) error {
+	e.emptyMeta.Started().Forget(channels...)
 	if e.conf.Broker != nil {
 		return e.conf.Broker.Unsubscribe(channels...)
 	}

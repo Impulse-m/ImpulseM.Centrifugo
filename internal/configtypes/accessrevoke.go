@@ -6,7 +6,7 @@ type UserBlock struct {
 	// Enabled turns on user block checks. Enabled by default.
 	Enabled bool `mapstructure:"enabled" json:"enabled" envconfig:"enabled" yaml:"enabled" toml:"enabled" doc:"Enabled turns on user block checks. Enabled by default."`
 	// StorageType is a storage for block entries. Only memory is supported at the moment.
-	StorageType string `mapstructure:"storage_type" default:"memory" json:"storage_type" envconfig:"storage_type" yaml:"storage_type" toml:"storage_type" doc:"A storage for block entries. Only memory is supported at the moment."`
+	StorageType string `mapstructure:"storage_type" default:"memory" json:"storage_type" envconfig:"storage_type" yaml:"storage_type" toml:"storage_type" expose:"full" doc:"A storage for block entries. Only memory is supported at the moment."`
 }
 
 // TokenRevoke is a configuration for revoking connection tokens by session ID.
@@ -14,9 +14,9 @@ type TokenRevoke struct {
 	// Enabled turns on session revocation checks. Enabled by default.
 	Enabled bool `mapstructure:"enabled" json:"enabled" envconfig:"enabled" yaml:"enabled" toml:"enabled" doc:"Enabled turns on session revocation checks. Enabled by default."`
 	// StorageType is a storage for revoked sessions. Only memory is supported at the moment.
-	StorageType string `mapstructure:"storage_type" default:"memory" json:"storage_type" envconfig:"storage_type" yaml:"storage_type" toml:"storage_type" doc:"A storage for revoked sessions. Only memory is supported at the moment."`
+	StorageType string `mapstructure:"storage_type" default:"memory" json:"storage_type" envconfig:"storage_type" yaml:"storage_type" toml:"storage_type" expose:"full" doc:"A storage for revoked sessions. Only memory is supported at the moment."`
 	// UIDClaim is a name of connection token claim with session ID. Default is jti.
-	UIDClaim string `mapstructure:"uid_claim" default:"jti" json:"uid_claim" envconfig:"uid_claim" yaml:"uid_claim" toml:"uid_claim" doc:"A name of connection token claim with session ID. Default is jti."`
+	UIDClaim string `mapstructure:"uid_claim" default:"jti" json:"uid_claim" envconfig:"uid_claim" yaml:"uid_claim" toml:"uid_claim" expose:"full" doc:"A name of connection token claim with session ID. Default is jti."`
 }
 
 // UserTokensInvalidate is a configuration for invalidating all tokens of a user.
@@ -24,10 +24,10 @@ type UserTokensInvalidate struct {
 	// Enabled turns on user token invalidation checks. Enabled by default.
 	Enabled bool `mapstructure:"enabled" json:"enabled" envconfig:"enabled" yaml:"enabled" toml:"enabled" doc:"Enabled turns on user token invalidation checks. Enabled by default."`
 	// StorageType is a storage for invalidation entries. Only memory is supported at the moment.
-	StorageType string `mapstructure:"storage_type" default:"memory" json:"storage_type" envconfig:"storage_type" yaml:"storage_type" toml:"storage_type" doc:"A storage for invalidation entries. Only memory is supported at the moment."`
+	StorageType string `mapstructure:"storage_type" default:"memory" json:"storage_type" envconfig:"storage_type" yaml:"storage_type" toml:"storage_type" expose:"full" doc:"A storage for invalidation entries. Only memory is supported at the moment."`
 	// GenerationClaim is a name of connection token claim with revocation generation. Empty means
 	// generation checks are off.
-	GenerationClaim string `mapstructure:"generation_claim" json:"generation_claim" envconfig:"generation_claim" yaml:"generation_claim" toml:"generation_claim" doc:"A name of connection token claim with revocation generation. Empty means generation checks are off."`
+	GenerationClaim string `mapstructure:"generation_claim" json:"generation_claim" envconfig:"generation_claim" yaml:"generation_claim" toml:"generation_claim" expose:"full" doc:"A name of connection token claim with revocation generation. Empty means generation checks are off."`
 }
 
 // AccessRevoke is a configuration for access revocation internals: live disconnects and cluster
@@ -56,7 +56,7 @@ type AccessRevoke struct {
 // reads all events from it, rebuilds its revocation state after restart and gates connects until it caught up.
 type AccessRevokeSource struct {
 	// Type is a source type. Empty means no source. Known types: kafka.
-	Type string `mapstructure:"type" json:"type" envconfig:"type" yaml:"type" toml:"type" doc:"A source type. Empty means no source. Known types: kafka."`
+	Type string `mapstructure:"type" json:"type" envconfig:"type" yaml:"type" toml:"type" expose:"full" doc:"A source type. Empty means no source. Known types: kafka."`
 	// Window is how far back in time the source is read at start. Events are enforced only within
 	// this window of their record timestamp. Must be greater or equal to access_revoke.default_ttl.
 	Window Duration `mapstructure:"window" default:"30m" json:"window" envconfig:"window" yaml:"window" toml:"window" doc:"How far back in time the source is read at start. Events are enforced only within this window of their record timestamp. Must be greater or equal to access_revoke.default_ttl."`
@@ -74,21 +74,21 @@ type AccessRevokeSource struct {
 // AccessRevokeKafkaSource is a configuration for the kafka access revocation source.
 type AccessRevokeKafkaSource struct {
 	// Brokers is a list of Kafka brokers.
-	Brokers []string `mapstructure:"brokers" json:"brokers" envconfig:"brokers" yaml:"brokers" toml:"brokers" doc:"A list of Kafka brokers."`
+	Brokers []string `mapstructure:"brokers" json:"brokers" envconfig:"brokers" yaml:"brokers" toml:"brokers" expose:"full" doc:"A list of Kafka brokers."`
 	// Topic is a Kafka topic with access revocation events. Use cleanup.policy=delete, not compact.
-	Topic string `mapstructure:"topic" json:"topic" envconfig:"topic" yaml:"topic" toml:"topic" doc:"A Kafka topic with access revocation events. Use cleanup.policy=delete, not compact."`
+	Topic string `mapstructure:"topic" json:"topic" envconfig:"topic" yaml:"topic" toml:"topic" expose:"full" doc:"A Kafka topic with access revocation events. Use cleanup.policy=delete, not compact."`
 	// MethodHeader is a header name with the access revocation method name, such as block_user.
-	MethodHeader string `mapstructure:"method_header" default:"centrifugo-method" json:"method_header" envconfig:"method_header" yaml:"method_header" toml:"method_header" doc:"A header name with the access revocation method name, such as block_user."`
+	MethodHeader string `mapstructure:"method_header" default:"centrifugo-method" json:"method_header" envconfig:"method_header" yaml:"method_header" toml:"method_header" expose:"full" doc:"A header name with the access revocation method name, such as block_user."`
 	// FetchMaxWait is the maximum time to wait for records when polling.
 	FetchMaxWait Duration `mapstructure:"fetch_max_wait" default:"2s" json:"fetch_max_wait" envconfig:"fetch_max_wait" yaml:"fetch_max_wait" toml:"fetch_max_wait" doc:"The maximum time to wait for records when polling."`
 	// TLS for the connection to Kafka.
 	TLS TLSConfig `mapstructure:"tls" json:"tls" envconfig:"tls" yaml:"tls" toml:"tls" doc:"TLS for the connection to Kafka."`
 	// SASLMechanism when not empty enables SASL auth.
-	SASLMechanism string `mapstructure:"sasl_mechanism" json:"sasl_mechanism" envconfig:"sasl_mechanism" yaml:"sasl_mechanism" toml:"sasl_mechanism" doc:"SASLMechanism when not empty enables SASL auth."`
-	SASLUser      string `mapstructure:"sasl_user" json:"sasl_user" envconfig:"sasl_user" yaml:"sasl_user" toml:"sasl_user" doc:"SASL username for the access revocation Kafka source."`
-	SASLPassword  string `mapstructure:"sasl_password" json:"sasl_password" envconfig:"sasl_password" yaml:"sasl_password" toml:"sasl_password" doc:"SASL password for the access revocation Kafka source."`
+	SASLMechanism string `mapstructure:"sasl_mechanism" json:"sasl_mechanism" envconfig:"sasl_mechanism" yaml:"sasl_mechanism" toml:"sasl_mechanism" expose:"full" doc:"SASLMechanism when not empty enables SASL auth."`
+	SASLUser      string `mapstructure:"sasl_user" json:"sasl_user" envconfig:"sasl_user" yaml:"sasl_user" toml:"sasl_user" expose:"full" doc:"SASL username for the access revocation Kafka source."`
+	SASLPassword  string `mapstructure:"sasl_password" json:"sasl_password" envconfig:"sasl_password" yaml:"sasl_password" toml:"sasl_password" expose:"secret" doc:"SASL password for the access revocation Kafka source."`
 	// AssumeRoleARN, when set with sasl_mechanism aws-msk-iam, obtains MSK IAM credentials by STS AssumeRole.
-	AssumeRoleARN string `mapstructure:"assume_role_arn" json:"assume_role_arn" envconfig:"assume_role_arn" yaml:"assume_role_arn" toml:"assume_role_arn" doc:"AssumeRoleARN, when set with sasl_mechanism aws-msk-iam, obtains MSK IAM credentials by STS AssumeRole."`
+	AssumeRoleARN string `mapstructure:"assume_role_arn" json:"assume_role_arn" envconfig:"assume_role_arn" yaml:"assume_role_arn" toml:"assume_role_arn" expose:"full" doc:"AssumeRoleARN, when set with sasl_mechanism aws-msk-iam, obtains MSK IAM credentials by STS AssumeRole."`
 	// AssumeRoleCache, when true with assume_role_arn, keeps the assumed credentials until most of their lifetime has
 	// passed, so the handshakes of a reconnect burst share one AssumeRole call. When false, every SASL handshake calls
 	// AssumeRole.

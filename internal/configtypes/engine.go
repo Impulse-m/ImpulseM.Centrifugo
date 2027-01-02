@@ -11,6 +11,15 @@ type RedisBrokerCommon struct {
 	// UseLists enables usage of Redis Lists for history storage. Lists do not support pagination,
 	// idempotent publish and reverse order history retrieval.
 	UseLists bool `mapstructure:"history_use_lists" json:"history_use_lists" envconfig:"history_use_lists" yaml:"history_use_lists" toml:"history_use_lists" doc:"Use Redis Lists for history storage. Lists do not support history pagination, idempotent publishing or reverse-order history retrieval."`
+	// DetectLostWrites makes the Redis broker detect that a failover or a
+	// restart may have lost writes.
+	DetectLostWrites bool `mapstructure:"detect_lost_writes" json:"detect_lost_writes" envconfig:"detect_lost_writes" yaml:"detect_lost_writes" toml:"detect_lost_writes" doc:"Detect that a Redis failover or restart may have lost writes, so the affected streams start over and clients recover from the current state instead of missing publications. Works on Redis 7+ and Valkey with no extra permissions. On other servers (Redis 6, Dragonfly, ElastiCache Serverless) only lost writes in channels with subscribers are detected. Enable it on every Centrifugo node. A startup log line tells which detection is in use."`
+	// DetectLostWritesWithInfo makes the detection use INFO. It turns on
+	// detection by itself.
+	DetectLostWritesWithInfo bool `mapstructure:"detect_lost_writes_with_info" json:"detect_lost_writes_with_info" envconfig:"detect_lost_writes_with_info" yaml:"detect_lost_writes_with_info" toml:"detect_lost_writes_with_info" doc:"Detect lost writes with the INFO command, on every server, including Redis 6 and Dragonfly. Turns on detection by itself: <<detect_lost_writes>> isn't needed with it. Requires the <<@dangerous>> ACL category. Streams also start over, without any loss, when a Redis primary gets its first replica or has had no replicas for a while, and in Redis Cluster when their slot moves to another node."`
+	// PubSubQueueMaxSize is the maximum size in bytes of messages received over
+	// Redis PUB/SUB which wait to be processed.
+	PubSubQueueMaxSize int `mapstructure:"pub_sub_queue_max_size" json:"pub_sub_queue_max_size" envconfig:"pub_sub_queue_max_size" default:"67108864" yaml:"pub_sub_queue_max_size" toml:"pub_sub_queue_max_size" doc:"Maximum size in bytes of messages received over Redis PUB/SUB which wait to be processed, for all PUB/SUB connections of the broker together. When it is reached, new messages are dropped, as PUB/SUB delivery is at most once. Memory is only used while messages wait. Default <<67108864>> (64 MB)."`
 }
 
 type RedisBroker struct {
@@ -27,6 +36,8 @@ type RedisPresenceManagerCommon struct {
 	PresenceTTL Duration `mapstructure:"presence_ttl" json:"presence_ttl" envconfig:"presence_ttl" default:"60s" yaml:"presence_ttl" toml:"presence_ttl" doc:"How long presence information stays valid before it expires. Default <<60s>>."`
 	// PresenceHashFieldTTL enables using hash per-field expiration for presence.
 	PresenceHashFieldTTL bool `mapstructure:"presence_hash_field_ttl" json:"presence_hash_field_ttl" envconfig:"presence_hash_field_ttl" yaml:"presence_hash_field_ttl" toml:"presence_hash_field_ttl" doc:"Use Redis hash per-field expiration for presence (requires Redis 7.4+)."`
+	// PresenceLeaveOnExpire publishes leaves of clients whose presence expired.
+	PresenceLeaveOnExpire bool `mapstructure:"presence_leave_on_expire" json:"presence_leave_on_expire" envconfig:"presence_leave_on_expire" yaml:"presence_leave_on_expire" toml:"presence_leave_on_expire" doc:"Publish leave messages for clients whose presence expired, for example because their Centrifugo node crashed. By default such clients just disappear from presence after <<presence_ttl>>, without a leave. A leave usually comes within 30 seconds after <<presence_ttl>>, delivery is at most once. Works fully once all nodes have it on. Required by <<presence_ordered>>. Overhead: every presence update costs Redis more (about 1.5 times the CPU), and presence takes more Redis memory (about 30%, or 75% with <<presence_hash_field_ttl>>). It grows with the number of clients in channels with presence. Centrifugo nodes also check Redis for expired presence in the background and share this work, so it does not grow with the number of nodes. Not supported in Redis Cluster."`
 	// PresenceUserMapping enables optimization for presence stats keeping a separate hash of subscribed users in Redis.
 	PresenceUserMapping bool `mapstructure:"presence_user_mapping" json:"presence_user_mapping" envconfig:"presence_user_mapping" yaml:"presence_user_mapping" toml:"presence_user_mapping" doc:"Optimize presence stats by keeping a separate Redis hash of subscribed users."`
 }
@@ -38,12 +49,6 @@ type EngineRedisPresenceManager struct {
 type RedisPresenceManager struct {
 	RedisPrefixed              `mapstructure:",squash" yaml:",inline"`
 	RedisPresenceManagerCommon `mapstructure:",squash" yaml:",inline"`
-}
-
-// RedisNatsBroker configuration.
-type RedisNatsBroker struct {
-	Redis RedisBroker `mapstructure:"redis" json:"redis" envconfig:"redis" toml:"redis" yaml:"redis" doc:"Redis part of the Redis + NATS broker configuration."`
-	Nats  NatsBroker  `mapstructure:"nats" json:"nats" envconfig:"nats" toml:"nats" yaml:"nats" doc:"NATS part of the Redis + NATS broker configuration."`
 }
 
 // RedisEngine configuration.
@@ -64,9 +69,6 @@ type Broker struct {
 	// Postgres is a configuration for "postgres" stream broker (PG-backed
 	// implementation of centrifuge.Broker for stream subscriptions).
 	Postgres PostgresStreamBroker `mapstructure:"postgres" json:"postgres" envconfig:"postgres" toml:"postgres" yaml:"postgres" doc:"PostgreSQL stream broker configuration, used when type is <<postgres>>."`
-	// RedisNats is a configuration for Redis + NATS broker. It's highly experimental, undocumented and
-	// can only be used when enable_unreleased_features option is set to true.
-	RedisNats *RedisNatsBroker `mapstructure:"redisnats" json:"redisnats,omitempty" envconfig:"redisnats" toml:"redisnats,omitempty" yaml:"redisnats,omitempty" expose:"-" doc:"Highly experimental Redis + NATS broker configuration. Only usable when enable_unreleased_features is true; do not use in production."`
 }
 
 type PresenceManager struct {
@@ -110,6 +112,15 @@ type RedisMapBrokerCommon struct {
 	// with data structures without publishing to channels. Useful when PUB/SUB is handled
 	// by another component.
 	SkipPubSub bool `mapstructure:"skip_pub_sub" json:"skip_pub_sub" envconfig:"skip_pub_sub" yaml:"skip_pub_sub" toml:"skip_pub_sub" doc:"Disable PUB/SUB for the map broker, so it only updates data structures without publishing to channels. Useful when PUB/SUB is handled by another component."`
+	// DetectLostWrites makes the Redis broker detect that a failover or a
+	// restart may have lost writes.
+	DetectLostWrites bool `mapstructure:"detect_lost_writes" json:"detect_lost_writes" envconfig:"detect_lost_writes" yaml:"detect_lost_writes" toml:"detect_lost_writes" doc:"Detect that a Redis failover or restart may have lost writes, so the affected streams start over and clients recover from the current state instead of missing publications. Works on Redis 7+ and Valkey with no extra permissions. On other servers (Redis 6, Dragonfly, ElastiCache Serverless) only lost writes in channels with subscribers are detected. Enable it on every Centrifugo node. A startup log line tells which detection is in use."`
+	// DetectLostWritesWithInfo makes the detection use INFO. It turns on
+	// detection by itself.
+	DetectLostWritesWithInfo bool `mapstructure:"detect_lost_writes_with_info" json:"detect_lost_writes_with_info" envconfig:"detect_lost_writes_with_info" yaml:"detect_lost_writes_with_info" toml:"detect_lost_writes_with_info" doc:"Detect lost writes with the INFO command, on every server, including Redis 6 and Dragonfly. Turns on detection by itself: <<detect_lost_writes>> isn't needed with it. Requires the <<@dangerous>> ACL category. Streams also start over, without any loss, when a Redis primary gets its first replica or has had no replicas for a while, and in Redis Cluster when their slot moves to another node."`
+	// PubSubQueueMaxSize is the maximum size in bytes of messages received over
+	// Redis PUB/SUB which wait to be processed.
+	PubSubQueueMaxSize int `mapstructure:"pub_sub_queue_max_size" json:"pub_sub_queue_max_size" envconfig:"pub_sub_queue_max_size" default:"67108864" yaml:"pub_sub_queue_max_size" toml:"pub_sub_queue_max_size" doc:"Maximum size in bytes of messages received over Redis PUB/SUB which wait to be processed, for all PUB/SUB connections of the broker together. When it is reached, new messages are dropped, as PUB/SUB delivery is at most once. Memory is only used while messages wait. Default <<67108864>> (64 MB)."`
 }
 
 // PostgresMapBroker is a configuration for PostgreSQL-based map broker.
@@ -253,8 +264,8 @@ type PostgresController struct {
 	TablePrefix string `mapstructure:"table_prefix" json:"table_prefix" envconfig:"table_prefix" default:"cf" yaml:"table_prefix" toml:"table_prefix" expose:"full" doc:"Namespace prefix for all tables created by this controller. Default <<cf>> (produces names like cf_controller_messages)."`
 	// PollInterval is how often to poll for new control messages when idle. Default: "50ms".
 	PollInterval Duration `mapstructure:"poll_interval" json:"poll_interval" envconfig:"poll_interval" default:"50ms" yaml:"poll_interval" toml:"poll_interval" doc:"How often to poll for new control messages when idle. Default <<50ms>>."`
-	// UseNotify enables LISTEN/NOTIFY for low-latency wakeup. Default: true.
-	UseNotify bool `mapstructure:"use_notify" json:"use_notify" envconfig:"use_notify" yaml:"use_notify" toml:"use_notify" doc:"Use PostgreSQL LISTEN/NOTIFY for low-latency wakeup instead of polling only. Default <<true>>."`
+	// UseNotify enables LISTEN/NOTIFY for low-latency wakeup. Default: false.
+	UseNotify bool `mapstructure:"use_notify" json:"use_notify" envconfig:"use_notify" yaml:"use_notify" toml:"use_notify" doc:"Use PostgreSQL LISTEN/NOTIFY for low-latency wakeup instead of polling only. Default <<false>>."`
 	// NotifyDSN is an optional separate DSN for the LISTEN connection.
 	// Required when DSN points at PGBouncer (transaction pooling mode is
 	// incompatible with LISTEN/NOTIFY). Must be a direct PostgreSQL URL.

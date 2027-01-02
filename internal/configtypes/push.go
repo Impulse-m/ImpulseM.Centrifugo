@@ -8,7 +8,7 @@ type PushNotifications struct {
 	// Sender makes this node a sender. Only sender nodes load provider credentials and send.
 	Sender bool `mapstructure:"sender" json:"sender" envconfig:"sender" yaml:"sender" toml:"sender" doc:"Makes this node a sender: only sender nodes load provider credentials and send. Other nodes answer send calls with an unavailable error. Default <<false>>. Requires restart."`
 	// EnabledProviders lists the push providers to enable: apns, fcm and webpush.
-	EnabledProviders []string `mapstructure:"enabled_providers" json:"enabled_providers" envconfig:"enabled_providers" yaml:"enabled_providers" toml:"enabled_providers" doc:"Push providers to enable: <<apns>>, <<fcm>> and <<webpush>>. At least one is required when push notifications are enabled. Requires restart."`
+	EnabledProviders []string `mapstructure:"enabled_providers" json:"enabled_providers" envconfig:"enabled_providers" yaml:"enabled_providers" toml:"enabled_providers" expose:"full" doc:"Push providers to enable: <<apns>>, <<fcm>> and <<webpush>>. At least one is required when push notifications are enabled. Requires restart."`
 	// DryRun answers valid sends as dry run items without calling any provider.
 	DryRun bool `mapstructure:"dry_run" json:"dry_run" envconfig:"dry_run" yaml:"dry_run" toml:"dry_run" doc:"Answers valid sends as dry run items without any network call. Default <<false>>. Requires restart."`
 	// SyncTimeout bounds the inline run of one send: no provider call starts after it.
@@ -42,7 +42,7 @@ type PushAPNs struct {
 	// BundleID is the application bundle identifier, used as the default topic.
 	BundleID string `mapstructure:"bundle_id" json:"bundle_id" envconfig:"bundle_id" yaml:"bundle_id" toml:"bundle_id" expose:"full" doc:"Application bundle identifier, used as the default topic. Required when APNs is enabled. Requires restart."`
 	// AuthType is the provider authentication type. Only token is supported.
-	AuthType string `mapstructure:"auth_type" default:"token" json:"auth_type" envconfig:"auth_type" yaml:"auth_type" toml:"auth_type" doc:"Provider authentication type. Only <<token>> is supported. Default <<token>>. Requires restart."`
+	AuthType string `mapstructure:"auth_type" default:"token" json:"auth_type" envconfig:"auth_type" yaml:"auth_type" toml:"auth_type" expose:"full" doc:"Provider authentication type. Only <<token>> is supported. Default <<token>>. Requires restart."`
 	// TokenKeyFile is a path to the token signing key (.p8) of the default credential.
 	TokenKeyFile string `mapstructure:"token_key_file" json:"token_key_file" envconfig:"token_key_file" yaml:"token_key_file" toml:"token_key_file" expose:"full" doc:"Path to the token signing key (.p8, PKCS#8 PEM) of the default credential. Exactly one of this and <<token_key_pem>> is set when APNs is enabled. Requires restart."`
 	// TokenKeyPEM is the token signing key (.p8, PKCS#8 PEM) of the default credential, held inline.
@@ -82,7 +82,7 @@ type PushWebPush struct {
 	// MaxInflight bounds the Web Push requests in flight at the same time on the node.
 	MaxInflight int `mapstructure:"max_inflight" default:"500" json:"max_inflight" envconfig:"max_inflight" yaml:"max_inflight" toml:"max_inflight" doc:"Bound of the Web Push requests in flight at the same time on the node, at most <<10000>>. Default <<500>>. Requires restart."`
 	// AllowedEndpointOrigins replaces the built-in list of allowed push service origins when it is not empty.
-	AllowedEndpointOrigins []string `mapstructure:"allowed_endpoint_origins" json:"allowed_endpoint_origins" envconfig:"allowed_endpoint_origins" yaml:"allowed_endpoint_origins" toml:"allowed_endpoint_origins" doc:"Glob patterns of the push service origins that subscriptions may name. A non-empty list replaces the built-in list. An empty list means the built-in list. <<*>> allows any origin. Requires restart."`
+	AllowedEndpointOrigins []string `mapstructure:"allowed_endpoint_origins" json:"allowed_endpoint_origins" envconfig:"allowed_endpoint_origins" yaml:"allowed_endpoint_origins" toml:"allowed_endpoint_origins" expose:"full" doc:"Glob patterns of the push service origins that subscriptions may name. A non-empty list replaces the built-in list. An empty list means the built-in list. <<*>> allows any origin. Requires restart."`
 	// ExtraAllowedEndpointOrigins are added to the effective list of allowed push service origins.
-	ExtraAllowedEndpointOrigins []string `mapstructure:"extra_allowed_endpoint_origins" json:"extra_allowed_endpoint_origins" envconfig:"extra_allowed_endpoint_origins" yaml:"extra_allowed_endpoint_origins" toml:"extra_allowed_endpoint_origins" doc:"Glob patterns added to the effective list of allowed push service origins. Requires restart."`
+	ExtraAllowedEndpointOrigins []string `mapstructure:"extra_allowed_endpoint_origins" json:"extra_allowed_endpoint_origins" envconfig:"extra_allowed_endpoint_origins" yaml:"extra_allowed_endpoint_origins" toml:"extra_allowed_endpoint_origins" expose:"full" doc:"Glob patterns added to the effective list of allowed push service origins. Requires restart."`
 }

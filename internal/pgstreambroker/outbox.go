@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/centrifugal/centrifugo/v6/internal/pgforward"
 	"github.com/centrifugal/centrifugo/v6/internal/pgoutbox"
 
 	"github.com/centrifugal/centrifuge"
@@ -15,6 +16,9 @@ const (
 	kindPublication int16 = 0
 	kindJoin        int16 = 1
 	kindLeave       int16 = 2
+	// kindRemoved is a publication removed from history. Workers may not have
+	// delivered it yet.
+	kindRemoved int16 = 3
 )
 
 // outboxWorkerConfig returns (pool, shardIDs) for outbox worker workerIdx.
@@ -28,13 +32,18 @@ func (e *PostgresStreamBroker) outboxWorkerConfig(workerIdx int) (*pgxpool.Pool,
 	return pool, []int{workerIdx}
 }
 
-// initOutboxCursor bootstraps the outbox worker cursor from MAX(id) of the
-// history table. Any rows committed before the worker started are skipped
-// (at-most-once live delivery; reachable via History recovery).
-func (e *PostgresStreamBroker) initOutboxCursor(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
+// initOutboxCursor bootstraps an outbox worker cursor from MAX(id) of its
+// shard in the history table. Any rows committed before the worker started
+// are skipped (at-most-once live delivery; reachable via History recovery).
+//
+// The cursor is per shard: ids follow the commit order only within a shard, so
+// MAX(id) of the whole table may be ahead of a row of this shard which is not
+// committed yet. The pool must be the one the worker polls: a replica may not
+// have replayed the rows the primary already has.
+func (e *PostgresStreamBroker) initOutboxCursor(ctx context.Context, pool *pgxpool.Pool, shardID int) (int64, error) {
 	var cursor int64
 	err := pool.QueryRow(ctx, fmt.Sprintf(
-		`SELECT COALESCE(MAX(id), 0) FROM %s`, e.names.stream)).Scan(&cursor)
+		`SELECT COALESCE(MAX(id), 0) FROM %s WHERE shard_id = $1`, e.names.stream), shardID).Scan(&cursor)
 	return cursor, err
 }
 
@@ -48,7 +57,9 @@ func (e *PostgresStreamBroker) runOutboxWorker(workerIdx int, initialCursor int6
 		Pool:         pool,
 		ShardIDs:     shards,
 		PollInterval: e.conf.Outbox.PollInterval,
-		NotifyCh:     e.notifyCh,
+		NotifyCh:     e.notifier.C(workerIdx),
+		// A replica may not have replayed the notified rows yet.
+		EmptyReadRetryDelay: pgoutbox.EmptyReadRetryDelayFor(pool, e.pool),
 		InitCursor: func(ctx context.Context, p *pgxpool.Pool) (int64, error) {
 			return initialCursor, nil
 		},
@@ -64,25 +75,28 @@ func (e *PostgresStreamBroker) runOutboxWorker(workerIdx int, initialCursor int6
 // Wraps pgoutbox.LockWorker which uses a session-level advisory lock so only
 // one node per shard polls at a time.
 //
-// The initialCursor parameter is intentionally unused — pgoutbox.LockWorker
+// It takes no start cursor, unlike runOutboxWorker: pgoutbox.LockWorker
 // calls InitCursor on every lock acquisition (not just at startup) so the
 // cursor can catch up to MAX(id) after another node held the lock. Returning
 // a fixed startup value here is not a correctness bug (subscribers dedup by
 // offset; the position-check loop + history recovery close any live gap) but
 // it costs O(rows_since_startup) of re-fanout work on every re-acquisition.
 // Querying fresh MAX(id) each time keeps the steady-state cost bounded.
-func (e *PostgresStreamBroker) runOutboxWorkerWithLock(workerIdx int, _ int64) {
+func (e *PostgresStreamBroker) runOutboxWorkerWithLock(workerIdx int) {
 	pollPool, shards := e.outboxWorkerConfig(workerIdx)
 
 	lw := &pgoutbox.LockWorker{
-		LockPool:      e.pool,
-		PollPool:      pollPool,
-		ShardIDs:      shards,
-		LockID:        e.conf.Outbox.AdvisoryLockBaseID + int64(workerIdx),
-		PollInterval:  e.conf.Outbox.PollInterval,
-		RetryInterval: e.conf.Outbox.AdvisoryLockRetryInterval,
+		LockPool:     e.pool,
+		PollPool:     pollPool,
+		ShardIDs:     shards,
+		LockID:       e.conf.Outbox.AdvisoryLockBaseID + int64(workerIdx),
+		PollInterval: e.conf.Outbox.PollInterval,
+		NotifyCh:     e.notifier.C(workerIdx),
+		// A replica may not have replayed the notified rows yet.
+		EmptyReadRetryDelay: pgoutbox.EmptyReadRetryDelayFor(pollPool, e.pool),
+		RetryInterval:       e.conf.Outbox.AdvisoryLockRetryInterval,
 		InitCursor: func(ctx context.Context, p *pgxpool.Pool) (int64, error) {
-			cursor, err := e.initOutboxCursor(ctx, p)
+			cursor, err := e.initOutboxCursor(ctx, p, workerIdx)
 			if err == nil {
 				e.workersInitialized[workerIdx].Store(true)
 			}
@@ -107,7 +121,7 @@ func (e *PostgresStreamBroker) runNotificationListener() {
 	l := &pgoutbox.NotificationListener{
 		Pool:     pool,
 		Channel:  e.names.notifyChannel,
-		NotifyCh: e.notifyCh,
+		Notifier: e.notifier,
 		ErrorFn:  e.logErrorMsg,
 		OnReady:  func() { e.notifyListenerReady.Store(true) },
 	}
@@ -122,6 +136,7 @@ func (e *PostgresStreamBroker) runNotificationListener() {
 //     (or fanout's inner Broker.Publish in fanout mode)
 //   - kind=1 (join): construct *ClientInfo, call HandleJoin
 //   - kind=2 (leave): construct *ClientInfo, call HandleLeave
+//   - kind=3 (publication removed from history): same as kind=0
 //
 // Returns (rowsProcessed, newCursor, error).
 func (e *PostgresStreamBroker) processOutboxBatch(
@@ -130,7 +145,7 @@ func (e *PostgresStreamBroker) processOutboxBatch(
 ) (int, int64, error) {
 	query := fmt.Sprintf(`
 		SELECT id, shard_id, channel, channel_offset, epoch, kind, data, tags,
-		       client_id, user_id, conn_info, chan_info, prev_data
+		       client_id, user_id, conn_info, chan_info, prev_data, created_at
 		  FROM %s
 		 WHERE id > $1 AND shard_id = ANY($2)
 		 ORDER BY id
@@ -150,6 +165,8 @@ func (e *PostgresStreamBroker) processOutboxBatch(
 		pub     *centrifuge.Publication
 		info    *centrifuge.ClientInfo
 		epoch   string
+		// prevData is the delta base, stored when published with delta.
+		prevData []byte
 	}
 	var (
 		arena       byteArena
@@ -178,12 +195,15 @@ func (e *PostgresStreamBroker) processOutboxBatch(
 		// Column order:
 		// 0 id, 1 shard_id, 2 channel, 3 channel_offset, 4 epoch, 5 kind,
 		// 6 data, 7 tags, 8 client_id, 9 user_id, 10 conn_info, 11 chan_info,
-		// 12 prev_data
+		// 12 prev_data, 13 created_at
 		id := pgRawInt64(raw[0], fmts[0])
 		channel := pgRawString(&arena, raw[2])
 		channelOffset := pgRawUint64(raw[3], fmts[3])
 		epoch := pgRawString(&arena, raw[4])
 		kind := pgRawInt16(raw[5], fmts[5])
+		if kind == kindRemoved {
+			kind = kindPublication
+		}
 
 		entry := batchEntry{
 			id:      id,
@@ -200,6 +220,9 @@ func (e *PostgresStreamBroker) processOutboxBatch(
 			p.Epoch = epoch
 			p.Data = e.rawDataBytes(&arena, raw[6], fmts[6])
 			p.Tags = pgRawJSONBMap(raw[7])
+			// Start time of the publishing transaction, by the clock of PostgreSQL.
+			p.Time = pgRawTimestampMillis(raw[13], fmts[13])
+			entry.prevData = e.rawDataBytes(&arena, raw[12], fmts[12])
 			if raw[8] != nil {
 				infoBacking = append(infoBacking, centrifuge.ClientInfo{
 					ClientID: pgRawString(&arena, raw[8]),
@@ -232,51 +255,74 @@ func (e *PostgresStreamBroker) processOutboxBatch(
 	}
 	rows.Close()
 
+	var forward []pgforward.Publication
+	flushForward := func() {
+		if len(forward) == 0 {
+			return
+		}
+		pgforward.Forward(e.conf.Broker, forward, func(err error) {
+			e.logErrorMsg("outbox forward to inner broker", err)
+		})
+		forward = forward[:0]
+	}
+
 	// Dispatch entries.
 	for _, en := range entries {
+		if en.kind != kindPublication {
+			// Keep the order of rows: what came before a join or leave goes first.
+			flushForward()
+		}
 		switch en.kind {
 		case kindPublication:
 			sp := centrifuge.StreamPosition{Offset: en.pub.Offset, Epoch: en.epoch}
+			useDelta := len(en.prevData) > 0
 			if e.conf.Broker != nil {
 				// Fanout mode: forward to inner broker.
-				_, err := e.conf.Broker.Publish(en.channel, en.pub.Data, centrifuge.PublishOptions{
-					ClientInfo: en.pub.Info,
-					Tags:       en.pub.Tags,
-					Offset:     en.pub.Offset,
-					Epoch:      en.epoch,
-				})
-				if err != nil {
-					e.logErrorMsg("outbox forward to inner broker", err)
+				if forward == nil {
+					forward = make([]pgforward.Publication, 0, len(entries))
 				}
+				forward = append(forward, pgforward.Publication{
+					Channel: en.channel,
+					Data:    en.pub.Data,
+					Options: centrifuge.PublishOptions{
+						ClientInfo: en.pub.Info,
+						Tags:       en.pub.Tags,
+						Offset:     en.pub.Offset,
+						Epoch:      en.epoch,
+						UseDelta:   useDelta,
+						PrevData:   en.prevData,
+					},
+				})
 			} else {
-				if err := e.eventHandler.HandlePublication(en.channel, en.pub, sp, false, nil); err != nil {
+				var prevPub *centrifuge.Publication
+				if useDelta {
+					prevPub = &centrifuge.Publication{Data: en.prevData}
+				}
+				if err := e.eventHandler.HandlePublication(en.channel, en.pub, sp, useDelta, prevPub); err != nil {
 					e.logErrorMsg("outbox HandlePublication", err)
 				}
 			}
-		case kindJoin:
-			if e.conf.Broker != nil {
-				// Joins shouldn't reach here in fanout mode (PublishJoin
-				// short-circuits to the inner broker), but handle defensively.
-				if err := e.conf.Broker.PublishJoin(en.channel, en.info); err != nil {
-					e.logErrorMsg("outbox forward join to inner broker", err)
-				}
-			} else if en.info != nil {
-				if err := e.eventHandler.HandleJoin(en.channel, en.info); err != nil {
-					e.logErrorMsg("outbox HandleJoin", err)
-				}
+		case kindJoin, kindLeave:
+			// Written by the PresenceManager; delivered to its event handler.
+			// None with an inner broker: join/leave then go through the
+			// presence manager of the inner broker's type.
+			h := e.presenceHandler.Load()
+			if h == nil || en.info == nil {
+				continue
 			}
-		case kindLeave:
-			if e.conf.Broker != nil {
-				if err := e.conf.Broker.PublishLeave(en.channel, en.info); err != nil {
-					e.logErrorMsg("outbox forward leave to inner broker", err)
-				}
-			} else if en.info != nil {
-				if err := e.eventHandler.HandleLeave(en.channel, en.info); err != nil {
-					e.logErrorMsg("outbox HandleLeave", err)
-				}
+			var err error
+			if en.kind == kindJoin {
+				err = (*h).HandleJoin(en.channel, en.info)
+			} else {
+				err = (*h).HandleLeave(en.channel, en.info)
+			}
+			if err != nil {
+				e.logErrorMsg("outbox join/leave", err)
 			}
 		}
 	}
+
+	flushForward()
 
 	// Update sampler cursor for the lag metric. With one shard per worker
 	// the shardIDs slice has exactly one element.

@@ -36,11 +36,15 @@ func subscribeRebindInfoChannel(t *testing.T, client *centrifuge.Client) {
 // presenceConnInfo returns the connection info which the presence entry of client on rebindInfoChannel holds.
 func presenceConnInfo(t *testing.T, node *centrifuge.Node, client *centrifuge.Client) []byte {
 	t.Helper()
-	result, err := node.Presence(rebindInfoChannel)
+	result, err := node.Presence(rebindInfoChannel, centrifuge.PresenceOptions{})
 	require.NoError(t, err)
-	info, ok := result.Presence[client.ID()]
-	require.True(t, ok, "no presence entry for the connection")
-	return info.ConnInfo
+	for _, item := range result.Items {
+		if item.Info.ClientID == client.ID() {
+			return item.Info.ConnInfo
+		}
+	}
+	require.FailNow(t, "no presence entry for the connection")
+	return nil
 }
 
 func TestRebindUpgradeSetsConnInfo(t *testing.T) {

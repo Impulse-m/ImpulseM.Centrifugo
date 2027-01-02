@@ -23,6 +23,7 @@ func (a *App) centrifugeNodeConfig() centrifuge.Config {
 	cfg.Metrics = centrifuge.MetricsConfig{
 		MetricsNamespace:                     "centrifugo",
 		EnableRecoveredPublicationsHistogram: appCfg.Prometheus.RecoveredPublicationsHistogram,
+		EnablePublicationWriteLagHistogram:   appCfg.Prometheus.PublicationWriteLagHistogram,
 		EnableNativeHistograms:               appCfg.Prometheus.NativeHistograms,
 		RegistererGatherer:                   a.metricsRegistry,
 	}
@@ -75,6 +76,7 @@ func (a *App) centrifugeNodeConfig() centrifuge.Config {
 			StreamSize:                        chOpts.Map.StreamSize,
 			StreamTTL:                         chOpts.Map.StreamTTL.ToDuration(),
 			MetaTTL:                           chOpts.Map.MetaTTL.ToDuration(),
+			MetaTTLInitial:                    chOpts.Map.MetaTTLInitial.ToDuration(),
 			DefaultPageSize:                   chOpts.Map.DefaultPageSize,
 			MinPageSize:                       chOpts.Map.MinPageSize,
 			MaxPageSize:                       chOpts.Map.MaxPageSize,
@@ -113,6 +115,7 @@ func (a *App) centrifugeNodeConfig() centrifuge.Config {
 		}
 	}
 	cfg.HistoryMetaTTL = appCfg.Channel.HistoryMetaTTL.ToDuration()
+	cfg.HistoryMetaTTLInitial = appCfg.Channel.HistoryMetaTTLInitial.ToDuration()
 	cfg.ClientConnectIncludeServerTime = appCfg.Client.ConnectIncludeServerTime
 	cfg.ReplyIncludeServerTime = appCfg.Client.ReplyIncludeServerTime
 	cfg.LogLevel = logging.CentrifugeLogLevel(strings.ToLower(appCfg.Log.Level))

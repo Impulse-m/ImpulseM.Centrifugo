@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/centrifugal/centrifugo/v6/internal/config"
@@ -57,7 +58,10 @@ func newNamespaceEngines(cfgContainer *config.Container) *namespaceEngines {
 	if !routeBrokers && !routePresence && !routeMap {
 		return nil
 	}
-	brokersLeadPresence := routeBrokers && config.NamedBrokersLeadPresence(cfg)
+	// Channels on a memory broker keep the default presence manager, so memory brokers alone need no presence hook.
+	brokersLeadPresence := config.NamedBrokersLeadPresence(cfg) && slices.ContainsFunc(cfg.Brokers, func(entry configtypes.NamedBroker) bool {
+		return entry.Enabled && entry.Type != "memory"
+	})
 	return &namespaceEngines{
 		cfgContainer:        cfgContainer,
 		record:              config.NewNamespaceEnginesRecord(cfg),

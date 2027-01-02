@@ -1,11 +1,13 @@
 package redisshard
 
 import (
+	"errors"
 	"net"
 	"net/url"
 	"testing"
 
 	"github.com/centrifugal/centrifugo/v6/internal/configtypes"
+	"github.com/centrifugal/centrifugo/v6/internal/tools"
 
 	"github.com/redis/rueidis"
 	"github.com/stretchr/testify/require"
@@ -61,13 +63,15 @@ func TestConfigsOfRedactsPassword(t *testing.T) {
 	require.NotContains(t, err.Error(), "%zz")
 }
 
-func TestOptionsFromAddressKeepsParseErrorChainWithoutPassword(t *testing.T) {
+// The parse error of an address is tools.ErrInvalidURL: the url.Error of the parser holds the URL with its password, so it
+// is not in the error chain either.
+func TestOptionsFromAddressHidesURLInParseError(t *testing.T) {
 	_, err := optionsFromAddress("redis://:p%zzss@host:6379", rueidis.ClientOption{})
-	require.Error(t, err)
+	require.ErrorIs(t, err, tools.ErrInvalidURL)
+	require.NotContains(t, err.Error(), "%zz")
 
 	var urlErr *url.Error
-	require.ErrorAs(t, err, &urlErr)
-	require.NotContains(t, err.Error(), "p%zzss")
+	require.False(t, errors.As(err, &urlErr))
 }
 
 func TestNewRedisShardsFailsWhenRedisIsUnreachable(t *testing.T) {
